@@ -96,6 +96,22 @@ def test_delete_reaches_delete_handler(service):
     assert service.calls[0][0] == "delete"
 
 
+def test_payloadless_delete_reaches_delete_handler_with_id_and_path(service):
+    keys = [
+        {"type": "Submodel", "value": SUBMODEL},
+        {"type": "SubmodelElement", "value": "Manual"},
+    ]
+    body = adapter_body("Deleted", keys=keys)
+    del body["payload"]
+    resp = service.client.post("/events", json=body)
+    assert resp.status_code == 200
+    assert resp.get_json()["status"] == "success"
+    name, event = service.calls[0]
+    assert name == "delete"
+    assert event["id"] == SUBMODEL
+    assert event["smElementPath"] == "Manual"
+
+
 def test_native_shape_still_works(service):
     body = {"type": "SM_ELEMENT_CREATED", "id": "urn:aas:mir100:001:x", "submodel": {}}
     resp = service.client.post("/events", json=body)

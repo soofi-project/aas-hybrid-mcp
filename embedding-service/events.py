@@ -119,7 +119,8 @@ def normalize(raw: object) -> tuple[dict | None, str]:
 
     submodel_id = str(root.get("value", ""))
     payload = raw.get("payload")
-    if not isinstance(payload, dict):
+    is_delete = suffix == "_DELETED"
+    if not is_delete and not isinstance(payload, dict):
         return None, "event carries no payload object"
 
     event = {
@@ -127,10 +128,13 @@ def normalize(raw: object) -> tuple[dict | None, str]:
         "id": submodel_id,
     }
 
-    if payload.get("modelType") == SUBMODEL_KEY_TYPE:
-        event["submodel"] = payload
-    else:
-        event["smElement"] = payload
+    # The stream adapter identifies a deleted entity by the reference alone and
+    # sends no payload; DELETE needs only the id and the element path.
+    if isinstance(payload, dict):
+        if payload.get("modelType") == SUBMODEL_KEY_TYPE:
+            event["submodel"] = payload
+        else:
+            event["smElement"] = payload
 
     path = element_path(keys)
     if path:
