@@ -113,6 +113,46 @@ def test_submodel_delete_without_element_key_deletes_whole_submodel():
     assert "smElementPath" not in event
 
 
+def payloadless_delete(keys=None, **extra):
+    raw = adapter_event("Deleted", keys=keys)
+    del raw["payload"]
+    raw.update(extra)
+    return raw
+
+
+def test_payloadless_submodel_delete_is_normalised():
+    event, _ = normalize(payloadless_delete())
+    assert event == {"type": "SUBMODEL_DELETED", "id": SUBMODEL}
+
+
+@pytest.mark.parametrize("path", [["Manual"], ["Documents", "Manual"], ["A", "B", "C"]])
+def test_payloadless_element_delete_keeps_path(path):
+    keys = [{"type": "Submodel", "value": SUBMODEL}] + [
+        {"type": "SubmodelElement", "value": v} for v in path
+    ]
+    event, _ = normalize(payloadless_delete(keys))
+    assert event["type"] == "SUBMODEL_DELETED"
+    assert event["id"] == SUBMODEL
+    assert event["smElementPath"] == ".".join(path)
+    assert "submodel" not in event and "smElement" not in event
+
+
+def test_delete_with_non_dict_payload_still_works():
+    raw = adapter_event("Deleted")
+    raw["payload"] = "x"
+    event, _ = normalize(raw)
+    assert event == {"type": "SUBMODEL_DELETED", "id": SUBMODEL}
+
+
+def test_payloadless_aas_delete_is_still_not_a_submodel_event():
+    raw = payloadless_delete(
+        [{"type": "AssetAdministrationShell", "value": "urn:aas:mir100:001"}]
+    )
+    event, reason = normalize(raw)
+    assert event is None
+    assert "not a submodel event" in reason
+
+
 def test_aas_event_is_ignored_not_rejected():
     """AAS events share the topics; they carry references, no elements.
 
