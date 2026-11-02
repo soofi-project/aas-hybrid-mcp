@@ -262,3 +262,61 @@ def test_download_status_decides_between_permanent_and_transient(env, monkeypatc
     with pytest.raises(expected) as info:
         handlers._ingest_pdf("http://ext/m.pdf", "Manual", SUBMODEL, "Manual")
     assert isinstance(info.value, handlers.PermanentProcessingError) is permanent
+
+
+@pytest.mark.parametrize(
+    "blanked",
+    [
+        pdf("Manual", contentType=" ", value=" "),  # what BaSyx sends after DELETE .../attachment
+        pdf("Manual", value=""),
+        pdf("Manual", value=None),
+    ],
+)
+def test_removed_attachment_removes_its_chunks_below_a_container(env, blanked):
+    env.stored += [ref("Docs.Manual"), ref("Other.Manual")]
+    env.handlers.handle_update(element_event("UPDATED", collection("Docs", blanked), "Docs"))
+    assert env.deleted == ["Docs.Manual"]
+    assert env.ingested == []
+
+
+def test_removed_attachment_removes_its_chunks_for_a_top_level_file(env):
+    env.stored += [ref("Manual"), ref("Docs.Manual")]
+    env.handlers.handle_update(element_event("UPDATED", pdf("Manual", contentType=" ", value=" "), "Manual"))
+    assert env.deleted == ["Manual"]
+
+
+def test_missing_attachment_keeps_existing_chunks_and_warns(env, monkeypatch, caplog):
+    env.stored += [ref("Docs.Manual")]
+
+    def ingest(**kwargs):
+        raise env.handlers.AttachmentNotFound("404")
+
+    monkeypatch.setattr(env.handlers, "_ingest_pdf", ingest)
+    with caplog.at_level("INFO"):
+        env.handlers.handle_update(element_event("UPDATED", collection("Docs", pdf("Manual")), "Docs"))
+    assert env.deleted == []
+    assert [r.levelname for r in caplog.records if "Docs.Manual" in r.getMessage()] == ["WARNING"]
+
+
+def test_first_missing_attachment_is_only_an_info(env, monkeypatch, caplog):
+    def ingest(**kwargs):
+        raise env.handlers.AttachmentNotFound("404")
+
+    monkeypatch.setattr(env.handlers, "_ingest_pdf", ingest)
+    with caplog.at_level("INFO"):
+        env.handlers.handle_update(element_event("UPDATED", collection("Docs", pdf("Manual")), "Docs"))
+    assert [r.levelname for r in caplog.records if "Docs.Manual" in r.getMessage()] == ["INFO"]
+
+
+def test_404_on_an_external_url_is_an_ordinary_permanent_error(env, monkeypatch):
+    handlers = importlib.reload(env.handlers)
+    response = requests.Response()
+    response.status_code = 404
+
+    def download(url):
+        raise requests.HTTPError(response=response)
+
+    monkeypatch.setattr(handlers, "download_pdf", download)
+    with pytest.raises(handlers.PermanentProcessingError) as info:
+        handlers._ingest_pdf("http://ext/m.pdf", "Manual", SUBMODEL, "Manual")
+    assert not isinstance(info.value, handlers.AttachmentNotFound)

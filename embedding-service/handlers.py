@@ -35,9 +35,16 @@ class AttachmentNotFound(PermanentProcessingError):
 
 
 def _is_pdf(element: dict) -> bool:
+    """A File that declares a PDF and points at a file.
+
+    BaSyx blanks contentType and value (to a single space) when an attachment
+    is removed, so a removed attachment drops out here and its chunks go with
+    the next reconcile.
+    """
     return (
         element.get("modelType") == "File"
         and "application/pdf" in str(element.get("contentType", "")).lower()
+        and bool(str(element.get("value") or "").strip())
     )
 
 
@@ -102,9 +109,12 @@ def _ingest_pdf(
         pdf_bytes = download_pdf(resolved_dl_url)
     except requests.HTTPError as exc:
         if exc.response is not None and exc.response.status_code in (404, 410):
-            raise AttachmentNotFound(
-                f"PDF not found at {resolved_dl_url} (HTTP {exc.response.status_code})"
-            ) from exc
+            message = f"PDF not found at {resolved_dl_url} (HTTP {exc.response.status_code})"
+            # "Not uploaded yet" only holds for BaSyx attachments; an external
+            # URL that 404s is an ordinary permanent error.
+            if resolved_dl_url == url:
+                raise PermanentProcessingError(message) from exc
+            raise AttachmentNotFound(message) from exc
         status = exc.response.status_code if exc.response is not None else None
         if status is not None and 400 <= status < 500 and status not in (408, 429):
             # 401/403/... on a File URL will not change by retrying.
@@ -232,7 +242,9 @@ def _sync(event: dict) -> None:
         return
 
     present = {path for path, _ in leaves}
-    stale = [r for r in list_chunk_refs(submodel_id, scope) if r.sm_element_path not in present]
+    existing = list_chunk_refs(submodel_id, scope)
+    stored_paths = {r.sm_element_path for r in existing}
+    stale = [r for r in existing if r.sm_element_path not in present]
     if stale:
         log.info(
             "Removing %d chunks of vanished PDFs for submodel=%s scope=%s",
@@ -252,7 +264,13 @@ def _sync(event: dict) -> None:
         except AttachmentNotFound as exc:
             if root_is_pdf:
                 raise
-            log.info("No attachment yet for %s in submodel=%s: %s", path, submodel_id, exc)
+            if path in stored_paths:
+                # The payload still declares a PDF, BaSyx has none: inconsistent
+                # or transient (replace in flight, storage not ready). The
+                # chunks of the last known content stay.
+                log.warning("Attachment missing for %s in submodel=%s, keeping its chunks: %s", path, submodel_id, exc)
+            else:
+                log.info("No attachment yet for %s in submodel=%s: %s", path, submodel_id, exc)
         except PermanentProcessingError as exc:
             # A broken PDF below a container must not stop its siblings. When
             # the event addresses the PDF itself, the caller applies its
