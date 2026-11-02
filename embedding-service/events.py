@@ -81,7 +81,7 @@ def element_path(keys: list[dict]) -> str:
 
     Every key after the submodel key contributes one segment. One known limit:
     the adapter addresses list children by idShort, while
-    :class:`handlers.AasPathBuilder` addresses them by index (``[n]``). For a
+    :func:`handlers._collect_pdfs` addresses them by index (``[n]``). For a
     PDF reached through a list the two notations differ and the adapter gives
     no index, so the idShort form is the best answer available here.
     """
