@@ -163,18 +163,20 @@ _MAX_REFS = 10_000
 def path_in_scope(path: str, scope: str | None) -> bool:
     """True if ``path`` is ``scope`` itself or lies below it.
 
+    ``None`` is the whole submodel; an empty scope addresses nothing.
+
     A bare string match is wrong on both ends: ``Docs`` must not take in
     ``Docs2.Manual``, and ``Manual`` is not part of ``Docs.Manual``. Children
     of a collection follow a dot, children of a list follow a bracket
     (``Documents[0]``), matching the paths ``handlers`` builds.
     """
-    if not scope:
+    if scope is None:
         return True
-    return path == scope or path.startswith((scope + ".", scope + "["))
+    return bool(scope) and (path == scope or path.startswith((scope + ".", scope + "[")))
 
 
-def _fetch_refs(submodel_id: str) -> list[ChunkRef]:
-    """Return the chunk refs of exactly this submodel.
+def _fetch_refs(submodel_id: str, scope: str | None = None) -> list[ChunkRef]:
+    """Return the chunk refs of exactly this submodel (and below ``scope``, if given).
 
     ``submodel_id`` and ``sm_element_path`` are word-tokenized TEXT properties,
     so a Weaviate ``equal`` filter is a token-set match, not string equality:
@@ -187,8 +189,13 @@ def _fetch_refs(submodel_id: str) -> list[ChunkRef]:
         return []
 
     collection = client.collections.get(collection_name)
+    candidates = wvf.Filter.by_property("submodel_id").equal(submodel_id)
+    if scope:
+        # Every path below the scope contains the scope's tokens, so this only
+        # narrows the candidates (and keeps big submodels under the result cap).
+        candidates = candidates & wvf.Filter.by_property("sm_element_path").equal(scope)
     result = collection.query.fetch_objects(
-        filters=wvf.Filter.by_property("submodel_id").equal(submodel_id),
+        filters=candidates,
         limit=_MAX_REFS,
         return_properties=["submodel_id", "sm_element_path", "content_hash"],
     )
@@ -215,7 +222,7 @@ def _fetch_refs(submodel_id: str) -> list[ChunkRef]:
 
 def list_chunk_refs(submodel_id: str, scope: str | None = None) -> list[ChunkRef]:
     """Chunk refs of a submodel, optionally limited to the subtree below ``scope``."""
-    return [r for r in _fetch_refs(submodel_id) if path_in_scope(r.sm_element_path, scope)]
+    return [r for r in _fetch_refs(submodel_id, scope) if path_in_scope(r.sm_element_path, scope)]
 
 
 def delete_chunks(refs: Sequence[ChunkRef]) -> None:
@@ -224,9 +231,12 @@ def delete_chunks(refs: Sequence[ChunkRef]) -> None:
         return
     client = _get_client()
     collection = client.collections.get(_get_collection_name(WEAVIATE_COLLECTION))
-    collection.data.delete_many(
+    result = collection.data.delete_many(
         where=wvf.Filter.by_id().contains_any([r.uuid for r in refs])
     )
+    if result.failed:
+        # A partial failure must not be acked: the stale chunks would stay for good.
+        raise RuntimeError(f"Weaviate failed to delete {result.failed} of {len(refs)} chunks")
 
 
 def has_chunks(
@@ -242,7 +252,7 @@ def has_chunks(
     path = sm_element_path or ""
     return any(
         r.sm_element_path == path and r.content_hash == content_hash
-        for r in _fetch_refs(submodel_id)
+        for r in _fetch_refs(submodel_id, path)
     )
 
 

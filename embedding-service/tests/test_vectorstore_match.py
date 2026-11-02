@@ -7,6 +7,7 @@ service compares exactly instead.
 """
 
 import types
+import uuid
 
 import pytest
 
@@ -54,7 +55,7 @@ def fake(monkeypatch):
         ("Docs.Manual", "Docs.Man", False),
         ("Manual", "Docs.Manual", False),
         ("anything", None, True),
-        ("anything", "", True),
+        ("anything", "", False),
     ],
 )
 def test_path_in_scope(path, scope, expected):
@@ -93,3 +94,27 @@ def test_has_chunks_does_not_confuse_a_nested_path_with_a_top_level_one(fake):
     assert vectorstore.has_chunks(SM, "Docs.Manual", "H") is True
     assert vectorstore.has_chunks(SM, "Manual", "H") is False
     assert vectorstore.has_chunks(SM, "Docs.Manual", "other") is False
+
+
+def test_delete_chunks_deletes_by_uuid_and_raises_on_a_partial_failure(fake, monkeypatch):
+    calls = []
+
+    def delete_many(where):
+        calls.append(where)
+        return types.SimpleNamespace(failed=1, successful=1)
+
+    client = types.SimpleNamespace(
+        collections=types.SimpleNamespace(
+            get=lambda name: types.SimpleNamespace(data=types.SimpleNamespace(delete_many=delete_many))
+        )
+    )
+    monkeypatch.setattr(vectorstore, "_get_client", lambda: client)
+    refs = [vectorstore.ChunkRef(str(uuid.uuid4()), SM, "A", "h"), vectorstore.ChunkRef(str(uuid.uuid4()), SM, "B", "h")]
+    with pytest.raises(RuntimeError, match="1 of 2"):
+        vectorstore.delete_chunks(refs)
+    assert len(calls) == 1
+
+
+def test_delete_chunks_with_nothing_to_delete_does_not_touch_weaviate(monkeypatch):
+    monkeypatch.setattr(vectorstore, "_get_client", lambda: pytest.fail("no client call expected"))
+    vectorstore.delete_chunks([])

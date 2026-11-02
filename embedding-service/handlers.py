@@ -105,7 +105,13 @@ def _ingest_pdf(
             raise AttachmentNotFound(
                 f"PDF not found at {resolved_dl_url} (HTTP {exc.response.status_code})"
             ) from exc
-        raise  # other HTTP errors (5xx, 429) are transient
+        status = exc.response.status_code if exc.response is not None else None
+        if status is not None and 400 <= status < 500 and status not in (408, 429):
+            # 401/403/... on a File URL will not change by retrying.
+            raise PermanentProcessingError(
+                f"PDF not accessible at {resolved_dl_url} (HTTP {status})"
+            ) from exc
+        raise  # 5xx, 408 and 429 are transient
 
     content_hash = hashlib.sha256(pdf_bytes).hexdigest()
 
@@ -201,7 +207,13 @@ def _sync(event: dict) -> None:
     if "submodel" in event:
         scope = None
         root_is_pdf = False
-        for el in event["submodel"].get("submodelElements", []):
+        elements = event["submodel"].get("submodelElements")
+        if not isinstance(elements, list):
+            # No element list at all is "no information", not "no elements":
+            # reconciling against it would wipe the submodel.
+            log.warning("Ignoring submodel event without submodelElements: submodel=%s", submodel_id)
+            return
+        for el in elements:
             _collect_pdfs(el, el.get("idShort", ""), leaves)
     elif "smElement" in event:
         el = event["smElement"]
@@ -209,6 +221,11 @@ def _sync(event: dict) -> None:
         # nests elements ("Documents[0].Manual"), so writing under a flat
         # idShort would leave chunks behind that no later delete can reach.
         scope = event.get("smElementPath") or el.get("idShort", "")
+        if not scope:
+            # Nothing says which element this is; an empty scope must not
+            # reconcile (and delete) anything.
+            log.warning("Ignoring element event without path or idShort: submodel=%s", submodel_id)
+            return
         root_is_pdf = _is_pdf(el)
         _collect_pdfs(el, scope, leaves)
     else:
@@ -223,6 +240,7 @@ def _sync(event: dict) -> None:
         )
         delete_chunks(stale)
 
+    transient: Exception | None = None
     for path, el in leaves:
         try:
             _ingest_pdf(
@@ -242,6 +260,13 @@ def _sync(event: dict) -> None:
             if root_is_pdf:
                 raise
             log.warning("Skipping unprocessable PDF %s in submodel=%s: %s", path, submodel_id, exc)
+        except Exception as exc:
+            # Transient (embedding endpoint down, 5xx): finish the siblings, then
+            # fail the event so it is retried. The retry skips what is done.
+            log.exception("Transient error ingesting %s in submodel=%s", path, submodel_id)
+            transient = transient or exc
+    if transient is not None:
+        raise transient
 
 
 # ---------------------------------------------------------------------------

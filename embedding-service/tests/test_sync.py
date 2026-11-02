@@ -211,3 +211,54 @@ def test_unchanged_content_is_not_converted_again(env, monkeypatch):
     monkeypatch.setattr(handlers, "convert_pdf_to_markdown", lambda b: calls.append("convert"))
     handlers._ingest_pdf("/m.pdf", "Manual", SUBMODEL, "Docs.Manual")
     assert calls == []
+
+
+def test_element_event_without_path_and_idshort_deletes_nothing(env):
+    env.stored += [ref("Manual"), ref("Docs.Manual")]
+    env.handlers.handle_update({"type": "SUBMODEL_UPDATED", "id": SUBMODEL, "smElement": {}})
+    assert env.deleted == []
+    assert env.ingested == []
+
+
+def test_submodel_event_without_an_element_list_deletes_nothing(env):
+    env.stored += [ref("Manual")]
+    env.handlers.handle_update({"type": "SUBMODEL_UPDATED", "id": SUBMODEL, "submodel": {"modelType": "Submodel", "id": SUBMODEL}})
+    assert env.deleted == []
+
+
+def test_submodel_event_with_an_empty_element_list_removes_all(env):
+    env.stored += [ref("Manual"), ref("Docs.Manual")]
+    env.handlers.handle_update(
+        {"type": "SUBMODEL_UPDATED", "id": SUBMODEL, "submodel": {"modelType": "Submodel", "id": SUBMODEL, "submodelElements": []}}
+    )
+    assert sorted(env.deleted) == ["Docs.Manual", "Manual"]
+
+
+def test_one_transient_failure_does_not_stop_the_siblings_but_fails_the_event(env, monkeypatch):
+    seen = []
+
+    def ingest(url, id_short, submodel_id, sm_element_path):
+        seen.append(sm_element_path)
+        if sm_element_path == "Docs.A":
+            raise ConnectionError("dead host")
+
+    monkeypatch.setattr(env.handlers, "_ingest_pdf", ingest)
+    with pytest.raises(ConnectionError):
+        env.handlers.handle_update(element_event("UPDATED", collection("Docs", pdf("A"), pdf("B")), "Docs"))
+    assert seen == ["Docs.A", "Docs.B"]
+
+
+@pytest.mark.parametrize("status,permanent", [(401, True), (403, True), (400, True), (408, False), (429, False), (500, False), (503, False)])
+def test_download_status_decides_between_permanent_and_transient(env, monkeypatch, status, permanent):
+    handlers = importlib.reload(env.handlers)
+    response = requests.Response()
+    response.status_code = status
+
+    def download(url):
+        raise requests.HTTPError(response=response)
+
+    monkeypatch.setattr(handlers, "download_pdf", download)
+    expected = handlers.PermanentProcessingError if permanent else requests.HTTPError
+    with pytest.raises(expected) as info:
+        handlers._ingest_pdf("http://ext/m.pdf", "Manual", SUBMODEL, "Manual")
+    assert isinstance(info.value, handlers.PermanentProcessingError) is permanent
