@@ -7,21 +7,62 @@ import re
 from fastmcp import FastMCP
 
 from aas_hybrid_mcp import cypher_validator, neo4j_client
-from aas_hybrid_mcp.tool_descriptions import lean_mode
 from aas_hybrid_mcp.tool_descriptions import load as load_description
 
 log = logging.getLogger(__name__)
 
 MAX_ROWS = 1000
 
+# Same text in both docs modes: the rejection stays local to this tool (what
+# was rejected, why, the allowed form); the rule-specific reason is in each
+# violation's hint.
 _FORBIDDEN_HINT = (
-    "Rewrite without CONTAINS/=~ on idShort/id. Call get_manual_page('cypher') "
-    "and get_templates_index() to learn the correct pattern before retrying."
+    "The query was not run. Rewrite the parts listed in violations as their hints "
+    "describe, then retry."
 )
-_FORBIDDEN_HINT_LEAN = (
-    "Rewrite without CONTAINS/=~ on idShort/id: use exact equality "
-    "(WHERE x.idShort = 'ExactName') as the entry point."
-)
+
+
+_EXPLAIN = "EXPLAIN "
+_POSITION_RE = re.compile(r"\(line (\d+), column (\d+) \(offset: (\d+)\)\)")
+
+
+def _without_explain(message: str) -> str:
+    """Neo4j's error text as it reads for the query without the EXPLAIN prefix.
+
+    Removes the prefix from the echoed query, shifts column (line 1 only) and
+    offset back, and moves the caret line left by the same amount.
+    """
+    n = len(_EXPLAIN)
+
+    def position(m: re.Match) -> str:
+        line, col, off = (int(g) for g in m.groups())
+        col = col - n if line == 1 else col
+        return f"(line {line}, column {max(col, 1)} (offset: {max(off - n, 0)}))"
+
+    message = _POSITION_RE.sub(position, message)
+    if f'"{_EXPLAIN}' not in message:
+        # Neo4j quotes only the failing line; it carries the prefix only on line 1.
+        return message
+    message = message.replace(f'"{_EXPLAIN}', '"', 1)
+    lines = message.split("\n")
+    for i, line in enumerate(lines):
+        if line.strip().startswith("^") and line.startswith(" " * n):
+            lines[i] = line[n:]
+            break
+    return "\n".join(lines)
+
+
+async def _syntax_error(cypher: str, params: dict | None) -> str | None:
+    """Neo4j's error for *cypher*, or None if Neo4j accepts it (EXPLAIN, no run).
+
+    Used when the validator cannot parse a query: an invalid query then gets
+    Neo4j's syntax error as before instead of an "unverified" rejection.
+    """
+    try:
+        await neo4j_client.read_query_with_notices(f"{_EXPLAIN}{cypher}", params)
+    except Exception as e:
+        return _without_explain(str(e))
+    return None
 
 # IDTA semanticIds are published in two forms — with and without a trailing
 # ``/Submodel`` segment. The official spec AASX files (and therefore our
@@ -35,20 +76,9 @@ _LITERAL_RE = re.compile(
 )
 
 
-_MANUAL_REF_RE = re.compile(r"\s*See cypher\.md anti-pattern #\d+\.")
-
-
 def _violations(violations) -> list[dict]:
-    """Serialize validator violations; drop manual references in lean mode."""
-    lean = lean_mode()
-    return [
-        {
-            "rule": v.rule,
-            "hint": _MANUAL_REF_RE.sub("", v.hint) if lean else v.hint,
-            "match": v.match,
-        }
-        for v in violations
-    ]
+    """Serialize validator violations."""
+    return [{"rule": v.rule, "hint": v.hint, "match": v.match} for v in violations]
 
 
 # (kind from neo4j_client.unknown_names, warning rule, whether to list the
@@ -198,11 +228,17 @@ def register(mcp: FastMCP) -> None:
         params, param_rewrites = _strip_suffix_in_params(params)
 
         vr = cypher_validator.validate(cypher)
+        if not vr.allowed and all(
+            v.rule == cypher_validator.UNVERIFIED_RULE for v in vr.violations
+        ):
+            error = await _syntax_error(cypher, params)
+            if error is not None:
+                return {"error": error}
         if not vr.allowed:
             return {
                 "error": "forbidden_pattern",
                 "violations": _violations(vr.violations),
-                "hint": _FORBIDDEN_HINT_LEAN if lean_mode() else _FORBIDDEN_HINT,
+                "hint": _FORBIDDEN_HINT,
             }
 
         try:
