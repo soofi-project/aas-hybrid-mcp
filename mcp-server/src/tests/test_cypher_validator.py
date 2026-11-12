@@ -381,3 +381,38 @@ class TestToolUnverified:
         assert result["error"] == "forbidden_pattern"
         assert [v["rule"] for v in result["violations"]] == ["unverified_query"]
         assert calls == [f"EXPLAIN {self._Q}"]  # the query itself never ran
+
+
+class TestUnverifiedMessages:
+    def test_match_shows_where_the_parser_stopped(self):
+        q = "MATCH (n) WITH n, n.idShort AS s WHERE n.x IS :: STRING AND s CONTAINS 'R' RETURN n"
+        v = validate(q, mode="strict").violations[0]
+        assert v.rule == "unverified_query"
+        assert v.match.startswith(":: STRING")
+
+    def test_explain_prefix_removed_from_neo4j_error(self):
+        from aas_hybrid_mcp.tools.cypher_query import _without_explain
+
+        q = "MATCH (n) RETURN n LIMT 5"
+        # format as returned by Neo4j 5.26 (recorded against the live server)
+        def err(query, col):
+            return (
+                "{neo4j_code: Neo.ClientError.Statement.SyntaxError} {message: Invalid input "
+                f"'LIMT': expected 'LIMIT' (line 1, column {col} (offset: {col - 1}))\n"
+                f'"{query}"\n' + " " * col + "^} {gql_status: 50N42}"
+            )
+
+        assert _without_explain(err(f"EXPLAIN {q}", 28)) == err(q, 20)
+
+    def test_explain_prefix_only_shifts_column_on_line_one(self):
+        from aas_hybrid_mcp.tools.cypher_query import _without_explain
+
+        msg = "(line 2, column 5 (offset: 30))"
+        assert _without_explain(msg) == "(line 2, column 5 (offset: 22))"
+
+    def test_error_on_later_line_keeps_the_caret(self):
+        from aas_hybrid_mcp.tools.cypher_query import _without_explain
+
+        # Neo4j quotes only the failing line, which has no EXPLAIN prefix
+        msg = '(line 4, column 18 (offset: 107))\n"RETURN n.idShort LIMT 5"\n' + " " * 17 + "^}"
+        assert _without_explain(msg) == msg.replace("offset: 107", "offset: 99")

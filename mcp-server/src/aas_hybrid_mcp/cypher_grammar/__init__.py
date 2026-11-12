@@ -16,8 +16,9 @@ from .generated.CypherParser import CypherParser
 @dataclass
 class SyntaxErrorInfo:
     line: int
-    column: int
+    column: int  # 0-based, as ANTLR reports it
     message: str
+    offset: int  # character offset of the error in the query text
 
 
 @dataclass
@@ -33,17 +34,24 @@ class ParseResult:
 
 
 class _FirstError(ErrorListener):
-    def __init__(self) -> None:
+    def __init__(self, text: str) -> None:
+        self.text = text
         self.error: SyntaxErrorInfo | None = None
 
     def syntaxError(self, recognizer, offendingSymbol, line, column, msg, e):  # noqa: N802 (ANTLR API)
-        if self.error is None:
-            self.error = SyntaxErrorInfo(line=line, column=column, message=msg)
+        if self.error is not None:
+            return
+        start = getattr(offendingSymbol, "start", -1)
+        if start is None or start < 0:  # lexer error: no token, use line/column
+            lines = self.text.split("\n")
+            start = sum(len(x) + 1 for x in lines[: line - 1]) + column
+        self.error = SyntaxErrorInfo(line=line, column=column, message=msg,
+                                     offset=min(start, len(self.text)))
 
 
 def parse(cypher: str) -> ParseResult:
     """Parse *cypher*. On a syntax error ``tree`` may be partial; check ``ok``."""
-    listener = _FirstError()
+    listener = _FirstError(cypher)
     lexer = CypherLexer(InputStream(cypher))
     lexer.removeErrorListeners()
     lexer.addErrorListener(listener)

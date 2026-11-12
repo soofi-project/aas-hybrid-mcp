@@ -102,10 +102,12 @@ _HINT_ASSETTYPE = (
     "from instance via DERIVED_FROM."
 )
 _HINT_UNVERIFIED = (
-    "The validator could not parse this query, so a partial match on idShort, id "
-    "or assetType could not be ruled out. Write it with more common syntax, and "
-    "compare idShort and id only as the raw property with = or IN."
+    "The validator cannot read the syntax shown in match (Neo4j may accept it), so "
+    "a partial match on idShort, id or assetType could not be ruled out. Write "
+    "that part another way or leave it out, and compare idShort and id only as the "
+    "raw property with = or IN."
 )
+_SNIPPET = 40  # characters of the query shown from the parse error on
 
 # ---------------------------------------------------------------------------
 # Regex fallback (plain forms only)
@@ -129,14 +131,16 @@ _MENTIONS_TRACKED = re.compile(_prop("(?:idShort|id|assetType)"), re.I)
 _PARTIAL_OP = re.compile(_STR_OP + r"|apoc\.text\.", re.I)
 
 
-def _regex_violations(cypher: str) -> list[Violation]:
+def _regex_violations(cypher: str, error_offset: int = 0) -> list[Violation]:
     found = [
         Violation(rule=name, hint=hint, match=m.group(0).strip())
         for name, pattern, hint in _RULES
         for m in pattern.finditer(cypher)
     ]
     if not found and _MENTIONS_TRACKED.search(cypher) and _PARTIAL_OP.search(cypher):
-        found.append(Violation(rule=UNVERIFIED_RULE, hint=_HINT_UNVERIFIED, match=""))
+        snippet = cypher[error_offset:error_offset + _SNIPPET].split("\n")[0].strip()
+        found.append(Violation(rule=UNVERIFIED_RULE, hint=_HINT_UNVERIFIED,
+                               match=snippet or cypher[-_SNIPPET:].strip()))
     return found
 
 
@@ -393,16 +397,16 @@ class _Checker:
             self.walk(c)
 
 
-def _tree_violations(cypher: str) -> list[Violation] | None:
-    """Violations from the tree check, or None if the query does not parse."""
+def _check(cypher: str) -> tuple[list[Violation], str]:
+    """Violations and which check produced them ("parser" or "regex")."""
     result = parse(cypher)
     if not result.ok:
-        log.info("cypher validator: regex fallback (%s:%s %s)", result.error.line,
-                 result.error.column, result.error.message)
-        return None
+        err = result.error
+        log.info("cypher validator: regex fallback (%s:%s %s)", err.line, err.column, err.message)
+        return _regex_violations(cypher, err.offset), "regex"
     checker = _Checker()
     checker.walk(result.tree)
-    return checker.violations
+    return checker.violations, "parser"
 
 
 # ---------------------------------------------------------------------------
@@ -419,11 +423,7 @@ def validate(cypher: str, mode: str | None = None) -> ValidationResult:
     if effective_mode == "off":
         return ValidationResult(allowed=True)
 
-    violations = _tree_violations(cypher)
-    checked_by = "parser"
-    if violations is None:
-        violations = _regex_violations(cypher)
-        checked_by = "regex"
+    violations, checked_by = _check(cypher)
 
     if effective_mode == "strict":
         return ValidationResult(allowed=not violations, violations=violations, checked_by=checked_by)

@@ -22,6 +22,36 @@ _FORBIDDEN_HINT = (
 )
 
 
+_EXPLAIN = "EXPLAIN "
+_POSITION_RE = re.compile(r"\(line (\d+), column (\d+) \(offset: (\d+)\)\)")
+
+
+def _without_explain(message: str) -> str:
+    """Neo4j's error text as it reads for the query without the EXPLAIN prefix.
+
+    Removes the prefix from the echoed query, shifts column (line 1 only) and
+    offset back, and moves the caret line left by the same amount.
+    """
+    n = len(_EXPLAIN)
+
+    def position(m: re.Match) -> str:
+        line, col, off = (int(g) for g in m.groups())
+        col = col - n if line == 1 else col
+        return f"(line {line}, column {max(col, 1)} (offset: {max(off - n, 0)}))"
+
+    message = _POSITION_RE.sub(position, message)
+    if f'"{_EXPLAIN}' not in message:
+        # Neo4j quotes only the failing line; it carries the prefix only on line 1.
+        return message
+    message = message.replace(f'"{_EXPLAIN}', '"', 1)
+    lines = message.split("\n")
+    for i, line in enumerate(lines):
+        if line.strip().startswith("^") and line.startswith(" " * n):
+            lines[i] = line[n:]
+            break
+    return "\n".join(lines)
+
+
 async def _syntax_error(cypher: str, params: dict | None) -> str | None:
     """Neo4j's error for *cypher*, or None if Neo4j accepts it (EXPLAIN, no run).
 
@@ -29,9 +59,9 @@ async def _syntax_error(cypher: str, params: dict | None) -> str | None:
     Neo4j's syntax error as before instead of an "unverified" rejection.
     """
     try:
-        await neo4j_client.read_query_with_notices(f"EXPLAIN {cypher}", params)
+        await neo4j_client.read_query_with_notices(f"{_EXPLAIN}{cypher}", params)
     except Exception as e:
-        return str(e)
+        return _without_explain(str(e))
     return None
 
 # IDTA semanticIds are published in two forms — with and without a trailing
