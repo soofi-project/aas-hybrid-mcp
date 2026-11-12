@@ -170,3 +170,102 @@ class TestModes:
         assert v.rule
         assert v.hint
         assert v.match
+
+
+# ---------------------------------------------------------------------------
+# Tree check (issue #22) — full queries, checked on the parse tree
+# ---------------------------------------------------------------------------
+
+_BLOCKED = [
+    # (query, expected rule)
+    ("MATCH (h) WHERE h.idShort CONTAINS 'Hall' RETURN h", "idShort_contains_or_regex"),
+    ("MATCH (h) WHERE toString(h.idShort) CONTAINS 'Hall' RETURN h", "idShort_contains_or_regex"),
+    ("MATCH (h) WHERE toLower(h.idShort) CONTAINS 'hall' RETURN h", "idShort_contains_or_regex"),
+    ("MATCH (h) WHERE toUpper(h.idShort) CONTAINS 'HALL' RETURN h", "idShort_contains_or_regex"),
+    ("MATCH (h) WHERE trim(h.idShort) CONTAINS 'Hall' RETURN h", "idShort_contains_or_regex"),
+    ("MATCH (h) WHERE coalesce(h.idShort, '') CONTAINS 'Hall' RETURN h", "idShort_contains_or_regex"),
+    ("MATCH (h) WHERE toLower(trim(h.idShort)) CONTAINS 'hall' RETURN h", "idShort_contains_or_regex"),
+    ("MATCH (h) WHERE h.idShort =~ '.*Hall.*' RETURN h", "idShort_contains_or_regex"),
+    ("MATCH (h) WHERE toLower(h.idShort) =~ '.*hall.*' RETURN h", "idShort_contains_or_regex"),
+    ("MATCH (h) WHERE h.idShort STARTS WITH 'Hall' RETURN h", "idShort_contains_or_regex"),
+    ("MATCH (h) WHERE h.idShort ENDS WITH '_Type' RETURN h", "idShort_contains_or_regex"),
+    ("MATCH (h) WHERE h['idShort'] CONTAINS 'Hall' RETURN h", "idShort_contains_or_regex"),
+    ("MATCH (h) WITH h.idShort AS s WHERE s CONTAINS 'Hall' RETURN s", "idShort_contains_or_regex"),
+    ("MATCH (h) WITH h.idShort AS s WHERE s =~ 'Hall.*' RETURN s", "idShort_contains_or_regex"),
+    ("MATCH (h) WITH collect(h.idShort) AS ns WHERE any(n IN ns WHERE n CONTAINS 'Hall') RETURN ns",
+     "idShort_contains_or_regex"),
+    ("MATCH (h) WHERE 'Hall3' CONTAINS h.idShort RETURN h", "idShort_contains_or_regex"),
+    ("MATCH (a) WHERE EXISTS { MATCH (a)-[:HAS_SUBMODEL]->(s) WHERE s.idShort CONTAINS 'Tech' } RETURN a",
+     "idShort_contains_or_regex"),
+    ("MATCH (s:Submodel) WHERE s.id CONTAINS 'nameplate' RETURN s", "id_contains_or_regex"),
+    ("MATCH (s:Submodel) WHERE toString(s.id) CONTAINS 'ur3e:type' RETURN s", "id_contains_or_regex"),
+    ("MATCH (s:Submodel) WHERE s.id STARTS WITH 'urn:submodel:ur3e' RETURN s", "id_contains_or_regex"),
+    ("MATCH (h) WHERE toLower(h.idShort) = 'hall3' RETURN h", "idShort_transformed_compare"),
+    ("MATCH (h) WHERE toLower(h.idShort) IN ['hall3'] RETURN h", "idShort_transformed_compare"),
+    ("MATCH (h) WHERE substring(h.idShort, 0, 4) = 'Hall' RETURN h", "idShort_transformed_compare"),
+    ("MATCH (h) WHERE split(h.idShort, '_')[0] = 'Hall' RETURN h", "idShort_transformed_compare"),
+    ("MATCH (h) WHERE h.idShort < 'Hallz' RETURN h", "idShort_transformed_compare"),
+    ("MATCH (h) WITH toLower(h.idShort) AS s WHERE s = 'hall3' RETURN s", "idShort_transformed_compare"),
+    ("MATCH (a) WHERE a.assetType = 'Robot' RETURN a", "assetType_match"),
+    ("MATCH (a) WHERE toLower(a.assetType) CONTAINS 'robot' RETURN a", "assetType_match"),
+    ("MATCH (a) WHERE a.assetType IN ['Robot'] RETURN a", "assetType_match"),
+]
+
+_ALLOWED = [
+    "MATCH (h) WHERE h.idShort = 'Hall3' RETURN h",
+    "MATCH (h) WHERE h.idShort <> 'Hall3' RETURN h",
+    "MATCH (h) WHERE h.idShort IN ['Hall3', 'Hall4'] RETURN h",
+    "MATCH (h) WHERE h.idShort IN $names RETURN h",
+    "MATCH (h) WHERE h.idShort = $name RETURN h",
+    "MATCH (h {idShort: 'Hall3'}) RETURN h",
+    "MATCH (h) WHERE toString(h.idShort) = 'Hall3' RETURN h",
+    "MATCH (a), (b) WHERE a.idShort = b.idShort RETURN a",
+    "MATCH (h) WHERE h.idShort IS NOT NULL RETURN toLower(h.idShort) AS s ORDER BY h.idShort",
+    "MATCH (h) UNWIND collect(h.idShort) AS n WITH n WHERE n = 'Hall3' RETURN n",
+    "MATCH (sm)-[:HAS_SEMANTIC_ID]->(sc) WHERE sc.id = 'https://admin-shell.io/x' RETURN sm",
+    "MATCH (p:Property) WHERE p.value CONTAINS '2024' RETURN p",
+    "MATCH (a) WHERE a.assetType IS NULL RETURN a",
+    # text in literals and comments is not code (the regex flagged these)
+    "MATCH (a) WHERE a.name = 'a.idShort CONTAINS x' RETURN a",
+    "MATCH (a) // a.idShort CONTAINS 'x'\nRETURN a",
+    # assignment is not a lookup
+    "MATCH (e) WHERE e.idShort = 'ArcheType' MERGE (a:Asset {globalAssetId: 'x'}) SET a.assetType = e.value",
+]
+
+
+class TestTreeCheck:
+    @pytest.mark.parametrize("cypher,rule", _BLOCKED)
+    def test_blocked(self, cypher, rule):
+        vr = validate(cypher, mode="strict")
+        assert vr.checked_by == "parser"
+        assert not vr.allowed
+        assert rule in [v.rule for v in vr.violations]
+
+    @pytest.mark.parametrize("cypher", _ALLOWED)
+    def test_allowed(self, cypher):
+        vr = validate(cypher, mode="strict")
+        assert vr.checked_by == "parser"
+        assert vr.allowed, vr.violations
+
+    def test_match_shows_the_predicate(self):
+        vr = validate("MATCH (h) WHERE toString(h.idShort) CONTAINS 'Hall' RETURN h", mode="warn")
+        assert vr.violations[0].match == "toString(h.idShort) CONTAINS 'Hall'"
+
+    def test_hint_names_the_allowed_form(self):
+        vr = validate("MATCH (h) WHERE h.idShort CONTAINS 'Hall' RETURN h", mode="warn")
+        hint = vr.violations[0].hint
+        assert "= or IN" in hint
+        assert "cypher.md" not in hint
+
+
+class TestRegexFallback:
+    def test_unparsable_query_uses_regex(self):
+        # SHOW is not in the grammar; the regex rules still apply
+        vr = validate("SHOW x WHERE n.idShort CONTAINS 'a'", mode="strict")
+        assert vr.checked_by == "regex"
+        assert not vr.allowed
+
+    def test_fallback_covers_starts_with(self):
+        vr = validate("WHERE n.idShort STARTS WITH 'Hall'", mode="strict")
+        assert vr.checked_by == "regex"
+        assert not vr.allowed

@@ -5,14 +5,14 @@
 
 Do not skip these calls. Guessing Cypher patterns from memory produces anti-patterns that work on clean fixture data but fail silently in production.
 
-**Anti-pattern — never use CONTAINS or =~ on idShort or id for asset lookup:**
+**idShort and id:** `idShort` values are chosen freely by the data owner and say nothing reliable about content. Do not pick a submodel by how its `idShort` looks. Identify submodels by their semantic id (`HAS_SEMANTIC_ID`), taken from `graphSemanticIds` of `get_templates_index`. Use an exact `idShort` only when it is given to you as the identifier of that object, in the question or in a tool result about it. Partial matching on `idShort` or `id` (`CONTAINS`, `STARTS WITH`, `ENDS WITH`, `=~`, also through a function, an alias or `x['idShort']`) is rejected; compare the raw property with `=` or `IN`.
 ```
--- WRONG (breaks on any non-trivial naming):
-WHERE toLower(aas.idShort) CONTAINS 'my_robot'
--- CORRECT: exact match as entry point, then traverse by semanticId
+-- REJECTED (also as toLower(...), toString(...), WITH x.idShort AS s ... s CONTAINS):
+WHERE aas.idShort CONTAINS 'my_robot'
+-- ALLOWED: exact match on a given idShort, then traverse by semanticId
 WHERE aas.idShort = $idShort
 ```
-See cypher.md anti-patterns #3 and #4 for the full list.
+`get_manual_page("cypher")` lists the other anti-patterns.
 
 Execute a read-only Cypher query against the AAS knowledge graph.
 

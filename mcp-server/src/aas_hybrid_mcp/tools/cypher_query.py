@@ -7,20 +7,19 @@ import re
 from fastmcp import FastMCP
 
 from aas_hybrid_mcp import cypher_validator, neo4j_client
-from aas_hybrid_mcp.tool_descriptions import lean_mode
 from aas_hybrid_mcp.tool_descriptions import load as load_description
 
 log = logging.getLogger(__name__)
 
 MAX_ROWS = 1000
 
+# Same text in both docs modes: the rejection stays local to this tool (what
+# was rejected, why, the allowed form); the rule-specific reason is in each
+# violation's hint.
 _FORBIDDEN_HINT = (
-    "Rewrite without CONTAINS/=~ on idShort/id. Call get_manual_page('cypher') "
-    "and get_templates_index() to learn the correct pattern before retrying."
-)
-_FORBIDDEN_HINT_LEAN = (
-    "Rewrite without CONTAINS/=~ on idShort/id: use exact equality "
-    "(WHERE x.idShort = 'ExactName') as the entry point."
+    "Rewrite the filter: compare idShort and id only as the raw property with = or "
+    "IN against a known value (WHERE x.idShort = 'ExactName'); no partial matching, "
+    "also not through a function, an alias or x['idShort']."
 )
 
 # IDTA semanticIds are published in two forms — with and without a trailing
@@ -35,20 +34,9 @@ _LITERAL_RE = re.compile(
 )
 
 
-_MANUAL_REF_RE = re.compile(r"\s*See cypher\.md anti-pattern #\d+\.")
-
-
 def _violations(violations) -> list[dict]:
-    """Serialize validator violations; drop manual references in lean mode."""
-    lean = lean_mode()
-    return [
-        {
-            "rule": v.rule,
-            "hint": _MANUAL_REF_RE.sub("", v.hint) if lean else v.hint,
-            "match": v.match,
-        }
-        for v in violations
-    ]
+    """Serialize validator violations."""
+    return [{"rule": v.rule, "hint": v.hint, "match": v.match} for v in violations]
 
 
 # (kind from neo4j_client.unknown_names, warning rule, whether to list the
@@ -202,7 +190,7 @@ def register(mcp: FastMCP) -> None:
             return {
                 "error": "forbidden_pattern",
                 "violations": _violations(vr.violations),
-                "hint": _FORBIDDEN_HINT_LEAN if lean_mode() else _FORBIDDEN_HINT,
+                "hint": _FORBIDDEN_HINT,
             }
 
         try:

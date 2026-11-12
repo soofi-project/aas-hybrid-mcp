@@ -11,7 +11,8 @@ mode. Before concluding the data is absent, exhaust all of these moves:
 2. **Open the search.** Drop the most restrictive clause (a hard `=`
    filter, an exact-string match) and re-run with `CONTAINS` /
    case-insensitive comparison or no filter at all to see what is
-   actually in the graph.
+   actually in the graph. On `idShort` and `id` use no filter and list
+   the values instead: partial matching on them is rejected.
 3. **List the actual semanticIds.** If you assumed a current IDTA URI
    and got nothing, the graph may carry an older or alternative URI
    variant. Run the `RETURN DISTINCT sc.id` discovery query from

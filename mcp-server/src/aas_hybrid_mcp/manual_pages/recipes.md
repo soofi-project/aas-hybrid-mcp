@@ -95,8 +95,10 @@ RETURN aas.idShort, p.value
 ORDER BY toFloat(p.value) DESC
 ```
 
-**Do not use CONTAINS or =~ on idShort/id** — see cypher.md anti-patterns
-#3 and #4. If the user gives you a name, it is the exact idShort; use `=`.
+**Do not match idShort/id partially** (`CONTAINS`, `STARTS WITH`, `ENDS WITH`,
+`=~`, also through `toLower(...)` or an alias) — the server rejects it; see
+anti-patterns #3 and #4 in this manual's `cypher` page. If the user gives you a
+name, it is the exact idShort; use `=`.
 
 ## Recipe D — Diagnostics: "What's on this shell?"
 
