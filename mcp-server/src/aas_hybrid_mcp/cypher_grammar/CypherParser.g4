@@ -36,7 +36,13 @@ options {
 }
 
 script
-    : query SEMI? EOF
+    : queryPrefix* query SEMI? EOF // PATCH(aas-hybrid-mcp #22): queryPrefix
+    ;
+
+// PATCH(aas-hybrid-mcp #22): EXPLAIN / PROFILE / CYPHER 5 [option=value ...]
+queryPrefix
+    : {self._input.LT(1).text.lower() in ("explain", "profile")}? ID
+    | {self._input.LT(1).text.lower() == "cypher"}? ID DIGIT? (ID ASSIGN (ID | DIGIT))*
     ;
 
 // statements
@@ -87,7 +93,12 @@ projectionItem
     ;
 
 orderItem
-    : expression (ASCENDING | ASC | DESCENDING | DESC)?
+    : expression (ASCENDING | ASC | DESCENDING | DESC)? nullsOrder? // PATCH(aas-hybrid-mcp #22): nullsOrder
+    ;
+
+// PATCH(aas-hybrid-mcp #22): NULLS FIRST / NULLS LAST
+nullsOrder
+    : {self._input.LT(1).text.lower() == "nulls" and self._input.LT(2).text.lower() in ("first", "last")}? ID ID
     ;
 
 orderSt
@@ -302,6 +313,12 @@ propertyExpression
 
 patternPart
     : (symbol ASSIGN)? patternElem
+    | (symbol ASSIGN)? shortestPathPattern // PATCH(aas-hybrid-mcp #22)
+    ;
+
+// PATCH(aas-hybrid-mcp #22): p = shortestPath((a)-[*]->(b)) in MATCH
+shortestPathPattern
+    : {self._input.LT(1).text.lower() in ("shortestpath", "allshortestpaths")}? ID LPAREN patternElem RPAREN
     ;
 
 patternElem
@@ -345,6 +362,7 @@ atom
     : listComprehension
     | literal
     | parameter
+    | reduceExpression // PATCH(aas-hybrid-mcp #22)
     | caseExpression
     | countAll
     | patternComprehension
@@ -358,6 +376,11 @@ atom
     | subqueryCount   // PATCH(aas-hybrid-mcp #22)
     | subqueryCollect // PATCH(aas-hybrid-mcp #22)
     | existsFunction  // PATCH(aas-hybrid-mcp #22)
+    ;
+
+// PATCH(aas-hybrid-mcp #22): reduce(acc = init, x IN list | expr)
+reduceExpression
+    : {self._input.LT(1).text.lower() == "reduce"}? ID LPAREN symbol ASSIGN expression COMMA filterExpression STICK expression RPAREN
     ;
 
 // PATCH(aas-hybrid-mcp #22): n {.a, b: expr, .*}
@@ -456,7 +479,7 @@ caseExpression
     ;
 
 parameter
-    : DOLLAR (symbol | numLit)
+    : DOLLAR (name | numLit) // PATCH(aas-hybrid-mcp #22): name, so $limit / $skip parse
     ;
 
 // literals

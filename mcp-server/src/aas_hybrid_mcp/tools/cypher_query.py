@@ -17,10 +17,22 @@ MAX_ROWS = 1000
 # was rejected, why, the allowed form); the rule-specific reason is in each
 # violation's hint.
 _FORBIDDEN_HINT = (
-    "Rewrite the filter: compare idShort and id only as the raw property with = or "
-    "IN against a known value (WHERE x.idShort = 'ExactName'); no partial matching, "
-    "also not through a function, an alias or x['idShort']."
+    "The query was not run. Rewrite the parts listed in violations as their hints "
+    "describe, then retry."
 )
+
+
+async def _syntax_error(cypher: str, params: dict | None) -> str | None:
+    """Neo4j's error for *cypher*, or None if Neo4j accepts it (EXPLAIN, no run).
+
+    Used when the validator cannot parse a query: an invalid query then gets
+    Neo4j's syntax error as before instead of an "unverified" rejection.
+    """
+    try:
+        await neo4j_client.read_query_with_notices(f"EXPLAIN {cypher}", params)
+    except Exception as e:
+        return str(e)
+    return None
 
 # IDTA semanticIds are published in two forms — with and without a trailing
 # ``/Submodel`` segment. The official spec AASX files (and therefore our
@@ -186,6 +198,12 @@ def register(mcp: FastMCP) -> None:
         params, param_rewrites = _strip_suffix_in_params(params)
 
         vr = cypher_validator.validate(cypher)
+        if not vr.allowed and all(
+            v.rule == cypher_validator.UNVERIFIED_RULE for v in vr.violations
+        ):
+            error = await _syntax_error(cypher, params)
+            if error is not None:
+                return {"error": error}
         if not vr.allowed:
             return {
                 "error": "forbidden_pattern",

@@ -5,7 +5,7 @@
 
 Do not skip these calls. Guessing Cypher patterns from memory produces anti-patterns that work on clean fixture data but fail silently in production.
 
-**idShort and id:** `idShort` values are chosen freely by the data owner and say nothing reliable about content. Do not pick a submodel by how its `idShort` looks. Identify submodels by their semantic id (`HAS_SEMANTIC_ID`), taken from `graphSemanticIds` of `get_templates_index`. Use an exact `idShort` only when it is given to you as the identifier of that object, in the question or in a tool result about it. Partial matching on `idShort` or `id` (`CONTAINS`, `STARTS WITH`, `ENDS WITH`, `=~`, also through a function, an alias or `x['idShort']`) is rejected; compare the raw property with `=` or `IN`.
+**idShort and id:** `idShort` values are chosen freely by the data owner and say nothing reliable about content. Do not pick a submodel by how its `idShort` looks. Identify submodels by their semantic id (`HAS_SEMANTIC_ID`), taken from `graphSemanticIds` of `get_templates_index`. Use an exact `idShort` only when it is given to you as the identifier of that object, in the question or in a tool result about it. Partial matching on `idShort` or `id` (`CONTAINS`, `STARTS WITH`, `ENDS WITH`, `=~`, also through a function, an alias or `x['idShort']`) is rejected, and so is a comparison on a transformed value (`toLower(x.idShort) = 'a'`) or with `<` / `>`; compare the raw property with `=` or `IN`. `assetType` is often null and may not be compared at all.
 ```
 -- REJECTED (also as toLower(...), toString(...), WITH x.idShort AS s ... s CONTAINS):
 WHERE aas.idShort CONTAINS 'my_robot'

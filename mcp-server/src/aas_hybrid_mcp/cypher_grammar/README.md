@@ -26,15 +26,21 @@ Every change is marked `// PATCH(aas-hybrid-mcp #22)` in the `.g4` files.
 | `CALL { }` / `CALL (x) { }`, `COUNT { }`, `COLLECT { }`, `EXISTS { MATCH ... }` | Neo4j 5 subqueries |
 | legacy `exists(<pattern>)` | still sent by agents |
 | map projection `n {.a, b: expr, .*}` | Neo4j syntax |
+| `$limit` / `$skip` (keyword names as parameters) | otherwise the query falls back to the regex check |
+| `reduce(acc = init, x IN list \| expr)` | same |
+| `p = shortestPath(...)` / `allShortestPaths(...)` in `MATCH` | same |
+| `EXPLAIN` / `PROFILE` / `CYPHER 5 ...` prefix | same |
+| `ORDER BY ... NULLS FIRST/LAST` | same |
 
-`COLLECT { }` uses a semantic predicate written in Python (`collect` is not a keyword token),
+`COLLECT { }`, `reduce`, `shortestPath`, the query prefixes and `NULLS` use semantic predicates
+written in Python (these words are not keyword tokens),
 so the grammar only generates for the Python target.
 
 ## Coverage
 
 Measured on 364,929 recorded `query_aas_graph` calls (seven runtime models, skill-study runs).
 Of the 276,780 calls that Neo4j executed, the upstream grammar fails to parse 2,681 (0.97 %),
-the patched grammar 150 (0.054 %); 2 of those combine `id`/`idShort` with a substring operator.
+the patched grammar 143 (0.052 %).
 On 20,000 queries that parsed before, the patches change no tree except for the added
 `subqueryBody` node under `EXISTS { }`. Parse time: median 2.3 ms, p99 16 ms.
 

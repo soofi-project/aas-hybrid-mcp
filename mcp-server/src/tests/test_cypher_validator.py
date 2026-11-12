@@ -269,3 +269,115 @@ class TestRegexFallback:
         vr = validate("WHERE n.idShort STARTS WITH 'Hall'", mode="strict")
         assert vr.checked_by == "regex"
         assert not vr.allowed
+
+
+# ---------------------------------------------------------------------------
+# Review findings (#22): no fallback bypass, conditions, CASE, no false positives
+# ---------------------------------------------------------------------------
+
+_BLOCKED_REVIEW = [
+    "MATCH (n) WHERE toString(n.idShort) CONTAINS 'r' RETURN n SKIP $skip LIMIT $limit",
+    "MATCH p = shortestPath((a)-[*]->(b)) WITH b, b.idShort AS s WHERE s CONTAINS 'R' RETURN b",
+    "MATCH (n) WHERE reduce(acc = '', x IN [n.idShort] | acc + x) CONTAINS 'R' RETURN n",
+    "PROFILE MATCH (n) WHERE toString(n.idShort) CONTAINS 'R' RETURN n",
+    "MATCH (n) WHERE toString(n.idShort) CONTAINS 'R' RETURN n ORDER BY n.idShort NULLS LAST",
+    "MATCH (n) WHERE apoc.text.fuzzyMatch(n.idShort, 'Robot') RETURN n",
+    "MATCH (n) WHERE NOT isEmpty(split(n.idShort, 'Robot')[1]) RETURN n",
+    "MATCH (n) WHERE size(split(n.idShort, 'Robot')) > 1 RETURN n",
+    "MATCH (n) WHERE CASE toLower(n.idShort) WHEN 'robot' THEN true END RETURN n",
+    "MATCH (n:Asset WHERE apoc.text.fuzzyMatch(n.idShort, 'R')) RETURN n",
+    "MATCH (n) WHERE any(s IN [(n)-->(m) | m.idShort] WHERE s CONTAINS 'R') RETURN n",
+    # a rebinding replaces the old value, in both directions
+    "MATCH (n) WITH n.value AS s WHERE s CONTAINS 'a' WITH n.idShort AS s WHERE s CONTAINS 'x' RETURN s",
+]
+
+_ALLOWED_REVIEW = [
+    "MATCH (sm)-->(e) WITH sm, [x IN collect(e.idShort) | x] AS names "
+    "MATCH (sm)-->(p) WHERE any(x IN p.tags WHERE x CONTAINS 'kg') RETURN names",
+    "MATCH (e) WITH e.idShort AS name, e MATCH (e)-->(c) WITH c.value AS name "
+    "WHERE name CONTAINS 'kg' RETURN name",
+    "MATCH (n) WITH n, count(n.idShort) AS c WHERE c > 1 RETURN n",
+    "MATCH (n)-->(e) WITH n, collect(e.idShort) AS names WHERE size(names) > 2 RETURN n",
+    "MATCH (n) WHERE size([(n)-->(m) | m.idShort]) > 0 RETURN n",
+    "MATCH (n) WHERE exists(n.idShort) RETURN n",
+]
+
+
+class TestReviewFindings:
+    @pytest.mark.parametrize("cypher", _BLOCKED_REVIEW)
+    def test_blocked(self, cypher):
+        vr = validate(cypher, mode="strict")
+        assert vr.checked_by == "parser"
+        assert not vr.allowed
+
+    @pytest.mark.parametrize("cypher", _ALLOWED_REVIEW)
+    def test_allowed(self, cypher):
+        vr = validate(cypher, mode="strict")
+        assert vr.checked_by == "parser"
+        assert vr.allowed, vr.violations
+
+    def test_regex_fallback_sees_wrappers_and_missing_whitespace(self):
+        for q in ("SHOW x WHERE toUpper(n.idShort) CONTAINS 'A'", "SHOW x WHERE n.idShort=~'.*A.*'"):
+            vr = validate(q, mode="strict")
+            assert vr.checked_by == "regex"
+            assert "idShort_contains_or_regex" in [v.rule for v in vr.violations], q
+
+    def test_unparsable_suspicious_query_is_unverified(self):
+        # IS :: is not in the grammar; the regex cannot follow the alias
+        q = "MATCH (n) WITH n, n.idShort AS s WHERE n.x IS :: STRING AND s CONTAINS 'R' RETURN n"
+        vr = validate(q, mode="strict")
+        assert vr.checked_by == "regex"
+        assert [v.rule for v in vr.violations] == ["unverified_query"]
+
+    def test_unparsable_harmless_query_passes(self):
+        vr = validate("MATCH (n) WHERE n.x IS :: STRING RETURN n.idShort", mode="strict")
+        assert vr.checked_by == "regex"
+        assert vr.allowed
+
+
+class TestToolUnverified:
+    """query_aas_graph lets Neo4j check the syntax before rejecting as unverified."""
+
+    _Q = "MATCH (n) WITH n, n.idShort AS s WHERE n.x IS :: STRING AND s CONTAINS 'R' RETURN n"
+
+    def _call(self, monkeypatch, fake_read):
+        import asyncio
+
+        from fastmcp import FastMCP
+
+        from aas_hybrid_mcp import neo4j_client
+        from aas_hybrid_mcp.tools import cypher_query
+
+        monkeypatch.setenv("STRICT_READ_VALIDATION", "strict")
+        monkeypatch.setattr(neo4j_client, "read_query_with_notices", fake_read)
+        mcp = FastMCP("t")
+        cypher_query.register(mcp)
+
+        async def call():
+            tool = await mcp.get_tool("query_aas_graph")
+            return await tool.fn(cypher=self._Q)
+
+        return asyncio.run(call())
+
+    def test_neo4j_syntax_error_is_passed_on(self, monkeypatch):
+        calls = []
+
+        async def fake_read(cypher, params=None):
+            calls.append(cypher)
+            raise RuntimeError("Invalid input 'IS'")
+
+        result = self._call(monkeypatch, fake_read)
+        assert result == {"error": "Invalid input 'IS'"}
+        assert calls == [f"EXPLAIN {self._Q}"]
+
+    def test_valid_but_unparsable_is_rejected(self, monkeypatch):
+        calls = []
+
+        async def fake_read(cypher, params=None):
+            calls.append(cypher)
+            return [], {"unknown_names": {}, "notifications": []}
+
+        result = self._call(monkeypatch, fake_read)
+        assert result["error"] == "forbidden_pattern"
+        assert [v["rule"] for v in result["violations"]] == ["unverified_query"]
+        assert calls == [f"EXPLAIN {self._Q}"]  # the query itself never ran

@@ -14,6 +14,11 @@ class CypherParserVisitor(ParseTreeVisitor):
         return self.visitChildren(ctx)
 
 
+    # Visit a parse tree produced by CypherParser#queryPrefix.
+    def visitQueryPrefix(self, ctx:CypherParser.QueryPrefixContext):
+        return self.visitChildren(ctx)
+
+
     # Visit a parse tree produced by CypherParser#query.
     def visitQuery(self, ctx:CypherParser.QueryContext):
         return self.visitChildren(ctx)
@@ -71,6 +76,11 @@ class CypherParserVisitor(ParseTreeVisitor):
 
     # Visit a parse tree produced by CypherParser#orderItem.
     def visitOrderItem(self, ctx:CypherParser.OrderItemContext):
+        return self.visitChildren(ctx)
+
+
+    # Visit a parse tree produced by CypherParser#nullsOrder.
+    def visitNullsOrder(self, ctx:CypherParser.NullsOrderContext):
         return self.visitChildren(ctx)
 
 
@@ -309,6 +319,11 @@ class CypherParserVisitor(ParseTreeVisitor):
         return self.visitChildren(ctx)
 
 
+    # Visit a parse tree produced by CypherParser#shortestPathPattern.
+    def visitShortestPathPattern(self, ctx:CypherParser.ShortestPathPatternContext):
+        return self.visitChildren(ctx)
+
+
     # Visit a parse tree produced by CypherParser#patternElem.
     def visitPatternElem(self, ctx:CypherParser.PatternElemContext):
         return self.visitChildren(ctx)
@@ -346,6 +361,11 @@ class CypherParserVisitor(ParseTreeVisitor):
 
     # Visit a parse tree produced by CypherParser#atom.
     def visitAtom(self, ctx:CypherParser.AtomContext):
+        return self.visitChildren(ctx)
+
+
+    # Visit a parse tree produced by CypherParser#reduceExpression.
+    def visitReduceExpression(self, ctx:CypherParser.ReduceExpressionContext):
         return self.visitChildren(ctx)
 
 

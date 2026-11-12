@@ -17,6 +17,15 @@ class CypherParserListener(ParseTreeListener):
         pass
 
 
+    # Enter a parse tree produced by CypherParser#queryPrefix.
+    def enterQueryPrefix(self, ctx:CypherParser.QueryPrefixContext):
+        pass
+
+    # Exit a parse tree produced by CypherParser#queryPrefix.
+    def exitQueryPrefix(self, ctx:CypherParser.QueryPrefixContext):
+        pass
+
+
     # Enter a parse tree produced by CypherParser#query.
     def enterQuery(self, ctx:CypherParser.QueryContext):
         pass
@@ -122,6 +131,15 @@ class CypherParserListener(ParseTreeListener):
 
     # Exit a parse tree produced by CypherParser#orderItem.
     def exitOrderItem(self, ctx:CypherParser.OrderItemContext):
+        pass
+
+
+    # Enter a parse tree produced by CypherParser#nullsOrder.
+    def enterNullsOrder(self, ctx:CypherParser.NullsOrderContext):
+        pass
+
+    # Exit a parse tree produced by CypherParser#nullsOrder.
+    def exitNullsOrder(self, ctx:CypherParser.NullsOrderContext):
         pass
 
 
@@ -548,6 +566,15 @@ class CypherParserListener(ParseTreeListener):
         pass
 
 
+    # Enter a parse tree produced by CypherParser#shortestPathPattern.
+    def enterShortestPathPattern(self, ctx:CypherParser.ShortestPathPatternContext):
+        pass
+
+    # Exit a parse tree produced by CypherParser#shortestPathPattern.
+    def exitShortestPathPattern(self, ctx:CypherParser.ShortestPathPatternContext):
+        pass
+
+
     # Enter a parse tree produced by CypherParser#patternElem.
     def enterPatternElem(self, ctx:CypherParser.PatternElemContext):
         pass
@@ -617,6 +644,15 @@ class CypherParserListener(ParseTreeListener):
 
     # Exit a parse tree produced by CypherParser#atom.
     def exitAtom(self, ctx:CypherParser.AtomContext):
+        pass
+
+
+    # Enter a parse tree produced by CypherParser#reduceExpression.
+    def enterReduceExpression(self, ctx:CypherParser.ReduceExpressionContext):
+        pass
+
+    # Exit a parse tree produced by CypherParser#reduceExpression.
+    def exitReduceExpression(self, ctx:CypherParser.ReduceExpressionContext):
         pass
 
 
