@@ -102,7 +102,8 @@ _HINT_ASSETTYPE = (
     "from instance via DERIVED_FROM."
 )
 _HINT_UNVERIFIED = (
-    "The validator cannot read the syntax shown in match (Neo4j may accept it), so "
+    "The validator cannot read the syntax shown in match after 'Failed to parse:' "
+    "(Neo4j may accept it), so "
     "a partial match on idShort, id or assetType could not be ruled out. Write "
     "that part another way or leave it out, and compare idShort and id only as the "
     "raw property with = or IN."
@@ -140,7 +141,7 @@ def _regex_violations(cypher: str, error_offset: int = 0) -> list[Violation]:
     if not found and _MENTIONS_TRACKED.search(cypher) and _PARTIAL_OP.search(cypher):
         snippet = cypher[error_offset:error_offset + _SNIPPET].split("\n")[0].strip()
         found.append(Violation(rule=UNVERIFIED_RULE, hint=_HINT_UNVERIFIED,
-                               match=snippet or cypher[-_SNIPPET:].strip()))
+                               match=f"Failed to parse: {snippet or cypher[-_SNIPPET:].strip()}"))
     return found
 
 

@@ -388,7 +388,7 @@ class TestUnverifiedMessages:
         q = "MATCH (n) WITH n, n.idShort AS s WHERE n.x IS :: STRING AND s CONTAINS 'R' RETURN n"
         v = validate(q, mode="strict").violations[0]
         assert v.rule == "unverified_query"
-        assert v.match.startswith(":: STRING")
+        assert v.match.startswith("Failed to parse: :: STRING")
 
     def test_explain_prefix_removed_from_neo4j_error(self):
         from aas_hybrid_mcp.tools.cypher_query import _without_explain
