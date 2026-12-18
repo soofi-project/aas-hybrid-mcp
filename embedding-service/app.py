@@ -8,6 +8,7 @@ from flask import Flask, jsonify, request
 from config import ON_PROCESSING_ERROR
 from events import normalize
 from handlers import PermanentProcessingError, handle_create, handle_delete, handle_update
+from migrate import start_migration
 
 logging.basicConfig(
     level=logging.INFO,
@@ -21,6 +22,10 @@ app = Flask(__name__)
 # handlers themselves (docling, Weaviate delete-and-insert) must still run one
 # at a time, in the order the events arrive per worker.
 _ingest_lock = threading.Lock()
+
+
+# Copies the chunks of the pre-fix collection in the background (migrate.py).
+_migration = start_migration(_ingest_lock)
 
 
 @app.route("/events", methods=["POST"])
@@ -52,6 +57,8 @@ def handle_aas_event():
 
     try:
         with _ingest_lock:
+            if _migration is not None:
+                _migration.touch(event.get("id", ""))
             handler(event)
         return jsonify({"status": "success"}), 200
     except PermanentProcessingError as exc:

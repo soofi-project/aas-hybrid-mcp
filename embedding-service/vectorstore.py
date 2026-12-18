@@ -49,6 +49,10 @@ def _get_collection_name(base: str) -> str:
     # Split on hyphens/dots, then Title-Case each part.
     parts = re.split(r'[-\.]', model)
     slug = "".join(p.title() for p in parts)
+    # Vectors written by the "openai" provider before it sent text instead of
+    # tiktoken ids are wrong for every non-OpenAI model; "V2" keeps them out.
+    if raw.split(":", 1)[0] == "openai":
+        slug += "V2"
     return f"{base}{slug}"
 
 _client: weaviate.WeaviateClient | None = None

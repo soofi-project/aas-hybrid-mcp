@@ -45,8 +45,8 @@ def load_helper(path: Path, name: str):
 @pytest.mark.parametrize(
     "model,expected",
     [
-        ("openai:qwen3-embedding-8b", "IdtaTemplateSpecQwen3Embedding8B"),
-        ("openai:text-embedding-3-small", "IdtaTemplateSpecTextEmbedding3Small"),
+        ("openai:qwen3-embedding-8b", "IdtaTemplateSpecQwen3Embedding8BV2"),
+        ("openai:text-embedding-3-small", "IdtaTemplateSpecTextEmbedding3SmallV2"),
         ("ollama:bge-m3", "IdtaTemplateSpecBgeM3"),
         ("voyageai:voyage-3", "IdtaTemplateSpecVoyage3"),
     ],
@@ -57,7 +57,7 @@ def test_slug_is_model_aware(model, expected):
 
 def test_reads_embedding_model_from_env(monkeypatch):
     monkeypatch.setenv("EMBEDDING_MODEL", "openai:qwen3-embedding-8b")
-    assert collection_name("IdtaTemplateSpec") == "IdtaTemplateSpecQwen3Embedding8B"
+    assert collection_name("IdtaTemplateSpec") == "IdtaTemplateSpecQwen3Embedding8BV2"
 
 
 @pytest.mark.parametrize("raw", ["", "no-colon"])
@@ -81,7 +81,7 @@ def test_empty_model_part_is_rejected(monkeypatch):
 
 def test_base_first_letter_is_upper_cased():
     assert collection_name("aas_documents", "openai:qwen3-embedding-8b") == (
-        "Aas_documentsQwen3Embedding8B"
+        "Aas_documentsQwen3Embedding8BV2"
     )
 
 
@@ -104,3 +104,26 @@ def test_parity_on_rejected_models_too(path, monkeypatch):
         existing("IdtaTemplateSpec")
     with pytest.raises(ValueError):
         collection_name("IdtaTemplateSpec")
+
+
+FACTORY_FILES = [
+    REPO / "submodel-templates-sync" / "main.py",
+    REPO / "embedding-service" / "config.py",
+    REPO / "mcp-server" / "src" / "aas_hybrid_mcp" / "weaviate_client.py",
+]
+
+
+@pytest.mark.parametrize("path", FACTORY_FILES, ids=lambda p: p.parent.name)
+def test_every_service_builds_the_openai_client_alike(path):
+    """Writers and the reader must embed the same way, and send text.
+
+    With langchain's default ``check_embedding_ctx_length=True`` the client
+    sends tiktoken ids, which a non-OpenAI model reads as other tokens. The
+    ``V2`` suffix above only keeps the old vectors out if all three agree.
+    """
+    source = path.read_text(encoding="utf-8")
+    assert source.count("OpenAIEmbeddings(") == 1
+    assert (
+        "OpenAIEmbeddings(model=model, api_key=key, check_embedding_ctx_length=False)"
+        in source
+    )

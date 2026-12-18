@@ -155,6 +155,11 @@ def _ingest_pdf(
         {"text": _strip_page_markers(cd.text), "heading": cd.heading, "page": cd.page}
         for cd in chunk_data_list
     ]
+    # A chunk of only a page marker is empty now: nothing to find, and an
+    # empty string inside a batch is rejected by some endpoints.
+    chunks_for_embed = [ch for ch in chunks_for_embed if ch["text"].strip()]
+    if not chunks_for_embed:
+        raise PermanentProcessingError(f"No text besides page markers in PDF {source_filename}")
     vectors = compute_embeddings([cd["text"] for cd in chunks_for_embed])
 
     insert_chunks(
