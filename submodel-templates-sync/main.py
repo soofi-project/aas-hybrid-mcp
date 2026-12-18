@@ -2,9 +2,10 @@
 
 Init container that runs once on stack start:
 1. Git clone submodel-templates repo
-2. Discover latest version per template
-3. Extract JSON metadata (index + per-template element structure)
-4. Convert spec PDFs to markdown, chunk, embed, insert into Weaviate
+2. Discover every published version of every template (discovery.py)
+3. Extract JSON metadata (index + element structure per version)
+4. For the newest version of each template: generate classes, convert the spec PDFs to
+   markdown, chunk, embed, insert into Weaviate, push the ConceptDescriptions (switchable)
 """
 
 import base64
@@ -28,6 +29,16 @@ from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from collection_names import collection_name
+from discovery import (
+    discover_templates,
+    extract_element_structure,
+    extract_metadata,
+    files_of_version,
+    find_json,
+    find_json_v3_0,
+    newest_per_template,
+    safe_file_name,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -57,6 +68,18 @@ GENERATE_TEMPLATE_CLASSES = (
 )
 
 CD_REPO_URL = os.environ.get("CD_REPO_URL", "http://aas-environment:8081")
+# Whether the template ConceptDescriptions are written into CD_REPO_URL. Explicit, no default:
+# a store that holds its own concept descriptions for the same ids would be overwritten by id.
+_push = os.environ.get("TEMPLATES_PUSH_CONCEPT_DESCRIPTIONS", "").strip().lower()
+if _push not in ("true", "false"):
+    raise RuntimeError(
+        "TEMPLATES_PUSH_CONCEPT_DESCRIPTIONS must be 'true' or 'false' (push the templates' "
+        f"ConceptDescriptions into CD_REPO_URL or not), got: {_push!r}"
+    )
+PUSH_CONCEPT_DESCRIPTIONS = _push == "true"
+# Part of the stored sync hash: a change of what the sync writes for the same IDTA commit
+# (discovery, file layout) must trigger a new sync of existing deployments.
+SYNC_FORMAT = "versions-1"
 BASYX_TIMEOUT = 30.0
 
 WEAVIATE_RETRY_INTERVAL = 5
@@ -171,71 +194,6 @@ def get_repo_hash(repo_dir: Path) -> str:
 # Template discovery
 # ---------------------------------------------------------------------------
 
-def _collect_version_leaves(template_dir: Path) -> list[tuple[tuple[int, ...], Path]]:
-    """Walk numeric directory tree (Major/Minor/[Patch/]) and return (version_tuple, path) for each leaf.
-
-    Repo structure: published/<Name>/<Major>/<Minor>/[<Patch>/]
-    Files (JSON, PDF) live at the deepest numeric level.
-    """
-    results = []
-    for major_dir in sorted(template_dir.iterdir()):
-        if not major_dir.is_dir() or not major_dir.name.isdigit():
-            continue
-        major = int(major_dir.name)
-        for minor_dir in sorted(major_dir.iterdir()):
-            if not minor_dir.is_dir() or not minor_dir.name.isdigit():
-                continue
-            minor = int(minor_dir.name)
-            # Check for patch-level subdirs
-            patch_dirs = [
-                d for d in minor_dir.iterdir()
-                if d.is_dir() and d.name.isdigit()
-            ]
-            if patch_dirs:
-                for patch_dir in sorted(patch_dirs):
-                    patch = int(patch_dir.name)
-                    results.append(((major, minor, patch), patch_dir))
-            else:
-                # No patch level — files are at minor level
-                results.append(((major, minor, 0), minor_dir))
-    return results
-
-
-def discover_templates(published_dir: Path) -> list[dict]:
-    """Find latest version per template from the IDTA git repo.
-
-    Discovers the newest version directory for each published template.
-    Returns a list of {name, version, path} dicts — same format expected
-    by process_json_templates, generate_classes, ingest_pdfs, etc.
-    """
-    if not published_dir.is_dir():
-        log.warning("Published directory not found: %s", published_dir)
-        return []
-
-    results = []
-    for entry in sorted(published_dir.iterdir()):
-        if not entry.is_dir() or entry.name.startswith("."):
-            continue
-
-        name = entry.name
-        versions = _collect_version_leaves(entry)
-        if not versions:
-            log.debug("No version directories found in %s", entry)
-            continue
-
-        versions.sort(key=lambda x: x[0], reverse=True)
-        latest_version, latest_dir = versions[0]
-        version_str = ".".join(str(v) for v in latest_version)
-        results.append({
-            "name": name,
-            "version": version_str,
-            "path": latest_dir,
-        })
-
-    log.info("Discovered %d IDTA templates", len(results))
-    return results
-
-
 def discover_custom_templates(custom_dir: Path) -> list[dict]:
     """Discover user-defined templates in a flat directory.
 
@@ -256,7 +214,7 @@ def discover_custom_templates(custom_dir: Path) -> list[dict]:
     results: list[dict] = []
     for json_path in sorted(custom_dir.glob("*.json")):
         try:
-            data = json.loads(json_path.read_text(encoding="utf-8"))
+            data = json.loads(json_path.read_text(encoding="utf-8-sig"))
         except (json.JSONDecodeError, UnicodeDecodeError):
             log.warning("Skipping unparseable file %s", json_path.name)
             continue
@@ -287,299 +245,53 @@ def discover_custom_templates(custom_dir: Path) -> list[dict]:
 # ---------------------------------------------------------------------------
 
 
-def _find_json(template_dir: Path) -> Path | None:
-    """Find the best AAS JSON in a template version directory.
+def process_json_templates(templates: list[dict], write_index: bool = True) -> list[dict]:
+    """Extract metadata and element structure, write one structure file per version.
 
-    Prefers V3.1 metamodel JSON for metadata extraction (richer content).
+    Files: ``<name>@<version>.json`` for every version and ``<name>.json`` for the newest one
+    of each template (what ``get_template(name)`` of older servers reads). ``index.json`` gets
+    one entry per version, unless ``write_index`` is false (custom templates: the merged index
+    is written at the end).
     """
-    jsons = list(template_dir.glob("*.json"))
-    if not jsons:
-        jsons = list(template_dir.rglob("*.json"))
-    if not jsons:
-        return None
-
-    for j in jsons:
-        if "forAASMetamodelV3.1" in j.name or "MetamodelV3.1" in j.name:
-            return j
-    for j in jsons:
-        if "forAASMetamodelV3.0" in j.name or "MetamodelV3.0" in j.name:
-            return j
-    for j in jsons:
-        if "MetamodelV" in j.name or "Metamodel_V" in j.name:
-            return j
-    return jsons[0]
-
-
-def _find_json_v3_0(template_dir: Path) -> Path | None:
-    """Find a V3.0 metamodel JSON suitable for the basyx-python-sdk code generator.
-
-    The SDK and aas-submodel-to-py only support AAS V3.0 namespace.
-    V3.1 files use a different XML namespace and cannot be parsed.
-    """
-    jsons = list(template_dir.glob("*.json"))
-    if not jsons:
-        jsons = list(template_dir.rglob("*.json"))
-    if not jsons:
-        return None
-
-    # Prefer explicit V3.0 label — guaranteed to parse with basyx-python-sdk 2.x.
-    for j in jsons:
-        if "forAASMetamodelV3.0" in j.name or "MetamodelV3.0" in j.name:
-            return j
-    # Accept any non-V3.1 AAS metamodel JSON as a fallback.
-    for j in jsons:
-        if ("MetamodelV" in j.name or "Metamodel_V" in j.name) and "3.1" not in j.name:
-            return j
-    # Last resort: any JSON that is not explicitly tagged V3.1.
-    for j in jsons:
-        if "3.1" not in j.name:
-            return j
-    return None
-
-
-def extract_metadata(json_path: Path) -> dict | None:
-    """Extract template metadata from an AAS package JSON."""
-    try:
-        data = json.loads(json_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError) as e:
-        log.warning("Failed to parse %s: %s", json_path, e)
-        return None
-
-    # AAS package structure: look for submodels array
-    submodels = data.get("submodels", [])
-    if not submodels:
-        # Try AASX package structure
-        submodels = data.get("assetAdministrationShells", [])
-        if not submodels:
-            log.warning("No submodels found in %s", json_path)
-            return None
-
-    sm = submodels[0]
-    semantic_id = ""
-    sid = sm.get("semanticId", {})
-    keys = sid.get("keys", [])
-    if keys:
-        semantic_id = keys[0].get("value", "")
-
-    description = ""
-    desc_list = sm.get("description", [])
-    if isinstance(desc_list, list):
-        for d in desc_list:
-            if isinstance(d, dict) and d.get("language", "").startswith("en"):
-                description = d.get("text", "")
-                break
-        if not description and desc_list:
-            first = desc_list[0]
-            if isinstance(first, dict):
-                description = first.get("text", "")
-
-    return {
-        "idShort": sm.get("idShort", ""),
-        "semanticId": semantic_id,
-        "description": description,
-    }
-
-
-def extract_element_structure(submodel: dict, max_depth: int = 10) -> list[dict]:
-    """Recursively extract element structure from a submodel.
-
-    Preserves original AAS JSON child keys (`value`, `statements`) so an agent
-    can build correct Submodel JSON for ``put_submodel`` without guessing.
-    The top-level ``submodelElements`` key is stripped (implied by the template
-    context) to keep the output compact.
-    """
-
-    CHILD_KEYS = ["submodelElements", "value", "statements"]
-
-    def _walk(elements: list, depth: int) -> list[dict]:
-        if depth > max_depth:
-            return []
-        result = []
-        for el in elements:
-            model_type = el.get("modelType", "")
-            entry: dict = {
-                "modelType": model_type,
-                "idShort": el.get("idShort", ""),
-            }
-            # valueType on Property, Range — the agent needs this for put_submodel
-            if "valueType" in el:
-                entry["valueType"] = el["valueType"]
-
-            # Extract valueTypeListElement on SubmodelElementList
-            if "valueTypeListElement" in el:
-                entry["valueTypeListElement"] = el["valueTypeListElement"]
-
-            # Extract typeValueListElement and orderRelevant on SubmodelElementList
-            if model_type == "SubmodelElementList":
-                for k in ("typeValueListElement", "orderRelevant"):
-                    if k in el:
-                        entry[k] = el[k]
-
-            # Extract semanticId
-            sid = el.get("semanticId", {})
-            keys = sid.get("keys", [])
-            if keys:
-                entry["semanticId"] = keys[0].get("value", "")
-
-            # Recurse into children, preserving the original AAS JSON child key
-            for key in CHILD_KEYS:
-                children = el.get(key)
-                if isinstance(children, list) and children:
-                    if key == "submodelElements":
-                        # Always present for Submodel — implied, omit from output
-                        entry.setdefault("submodelElements", _walk(children, depth + 1))
-                    else:
-                        # "value" for SMC/SLE, "statements" for Entity —
-                        # preserve verbatim so the agent can use it directly
-                        entry[key] = _walk(children, depth + 1)
-                    break
-
-            result.append(entry)
-        return result
-
-    elements = submodel.get("submodelElements", [])
-    return _walk(elements, 0)
-
-
-def process_json_templates(templates: list[dict]) -> list[dict]:
-    """Extract metadata and element structure, write JSON files."""
     TEMPLATES_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    newest = {(t["name"], t["version"]) for t in newest_per_template(templates)}
 
     index_entries = []
     for tpl in templates:
         name = tpl["name"]
         version = tpl["version"]
-        template_dir = tpl["path"]
-
-        # Custom templates provide json_path directly; IDTA templates need look-up.
-        if "json_path" in tpl:
-            json_path = Path(tpl["json_path"])
-        else:
-            json_path = _find_json(template_dir)
-        if json_path is None:
-            log.warning("No JSON found for template %s", name)
-            index_entries.append({
-                "name": name,
-                "version": version,
-                "idShort": "",
-                "semanticId": "",
-                "description": "",
-            })
-            continue
-
-        metadata = extract_metadata(json_path)
+        json_path = Path(tpl["json_path"]) if "json_path" in tpl else find_json(tpl["path"])
+        metadata = extract_metadata(json_path) if json_path is not None else None
         if metadata is None:
-            log.warning("Failed to extract metadata for %s", name)
-            index_entries.append({
-                "name": name,
-                "version": version,
-                "idShort": "",
-                "semanticId": "",
-                "description": "",
-            })
+            log.warning("No readable JSON for template %s %s", name, version)
+            index_entries.append({"name": name, "version": version,
+                                  "idShort": "", "semanticId": "", "description": ""})
             continue
 
-        # Build index entry
-        entry = {
-            "name": name,
-            "version": version,
-            **metadata,
-        }
+        entry = {"name": name, "version": version, **metadata}
         index_entries.append(entry)
 
-        # Extract element structure from the full JSON
-        try:
-            data = json.loads(json_path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            continue
-
+        data = json.loads(json_path.read_text(encoding="utf-8-sig"))
         submodels = data.get("submodels", [])
-        if submodels:
-            structure = extract_element_structure(submodels[0])
-            template_data = {**entry, "elements": structure}
-        else:
-            template_data = {**entry, "elements": []}
-
-        # Write per-template JSON
-        safe_name = re.sub(r'[<>:"/\\|?*]', "_", name)
-        out_path = TEMPLATES_OUTPUT_DIR / f"{safe_name}.json"
-        out_path.write_text(json.dumps(template_data, indent=2, ensure_ascii=False), encoding="utf-8")
-        log.info("Wrote %s", out_path)
-
-    # Write index
-    index_path = TEMPLATES_OUTPUT_DIR / "index.json"
-    index_path.write_text(json.dumps(index_entries, indent=2, ensure_ascii=False), encoding="utf-8")
-    log.info("Wrote index.json with %d templates", len(index_entries))
-
-    return index_entries
-
-
-def _process_json_templates_no_index(templates: list[dict]) -> list[dict]:
-    """Like process_json_templates but does NOT write index.json.
-
-    Used for custom templates so the existing IDTA index.json isn't
-    overwritten before the merge step writes the combined result.
-    """
-    TEMPLATES_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-
-    index_entries = []
-    for tpl in templates:
-        name = tpl["name"]
-        version = tpl["version"]
-        template_dir = tpl["path"]
-
-        if "json_path" in tpl:
-            json_path = Path(tpl["json_path"])
-        else:
-            json_path = _find_json(template_dir)
-        if json_path is None:
-            log.warning("No JSON found for template %s", name)
-            index_entries.append({
-                "name": name,
-                "version": version,
-                "idShort": "",
-                "semanticId": "",
-                "description": "",
-            })
-            continue
-
-        metadata = extract_metadata(json_path)
-        if metadata is None:
-            log.warning("Failed to extract metadata for %s", name)
-            index_entries.append({
-                "name": name,
-                "version": version,
-                "idShort": "",
-                "semanticId": "",
-                "description": "",
-            })
-            continue
-
-        entry = {
-            "name": name,
-            "version": version,
-            **metadata,
-        }
-        index_entries.append(entry)
-
         try:
-            data = json.loads(json_path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError):
+            elements = extract_element_structure(submodels[0]) if submodels else []
+        except ValueError as e:
+            log.warning("No structure file for %s %s: %s", name, version, e)
+            # No stale file of an earlier sync in the persistent volume either.
+            (TEMPLATES_OUTPUT_DIR / safe_file_name(name, version)).unlink(missing_ok=True)
+            if (name, version) in newest:
+                (TEMPLATES_OUTPUT_DIR / safe_file_name(name)).unlink(missing_ok=True)
             continue
+        template_data = {**entry, "elements": elements}
+        text = json.dumps(template_data, indent=2, ensure_ascii=False)
+        (TEMPLATES_OUTPUT_DIR / safe_file_name(name, version)).write_text(text, encoding="utf-8")
+        if (name, version) in newest:
+            (TEMPLATES_OUTPUT_DIR / safe_file_name(name)).write_text(text, encoding="utf-8")
 
-        submodels = data.get("submodels", [])
-        if submodels:
-            structure = extract_element_structure(submodels[0])
-            template_data = {**entry, "elements": structure}
-        else:
-            template_data = {**entry, "elements": []}
-
-        safe_name = re.sub(r'[<>:"/\\|?*]', "_", name)
-        out_path = TEMPLATES_OUTPUT_DIR / f"{safe_name}.json"
-        out_path.write_text(json.dumps(template_data, indent=2, ensure_ascii=False), encoding="utf-8")
-        log.info("Wrote %s", out_path)
-
-    log.info("Processed %d custom templates (index.json not written)", len(index_entries))
+    if write_index:
+        index_path = TEMPLATES_OUTPUT_DIR / "index.json"
+        index_path.write_text(json.dumps(index_entries, indent=2, ensure_ascii=False), encoding="utf-8")
+        log.info("Wrote index.json with %d template versions", len(index_entries))
     return index_entries
 
 
@@ -594,7 +306,7 @@ def _find_pdfs(template_dir: Path) -> list[Path]:
     If the directory (e.g. patch-level 1/0/1/) has no PDFs, fall back to
     the parent directory (minor-level 1/0/) where spec PDFs often live.
     """
-    pdfs = list(template_dir.rglob("*.pdf")) + list(template_dir.rglob("*.PDF"))
+    pdfs = files_of_version(template_dir, "*.pdf") + files_of_version(template_dir, "*.PDF")
     if not pdfs and template_dir.parent.is_dir():
         pdfs = [
             p for p in template_dir.parent.glob("*.pdf")
@@ -666,6 +378,19 @@ def wait_for_weaviate() -> weaviate.WeaviateClient:
 SYNC_HASH_COLLECTION = "SyncMetadata"
 
 
+def _record_class(generated_dir: Path, file_stem: str, json_path: Path) -> None:
+    """Note in generated/manifest.json which semanticId a class file was generated for, so that
+    the server binds the class to that id only (the index may list other versions)."""
+    manifest_path = generated_dir / "manifest.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        manifest = {}
+    metadata = extract_metadata(json_path) or {}
+    manifest[file_stem] = metadata.get("semanticId", "")
+    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
 def generate_classes(templates: list[dict]) -> int:
     """Generate typed Python classes from IDTA submodel templates.
 
@@ -710,7 +435,7 @@ def generate_classes(templates: list[dict]) -> int:
             name = tpl["name"]
             template_dir = tpl["path"]
 
-            json_path = _find_json_v3_0(template_dir)
+            json_path = find_json_v3_0(template_dir)
             if json_path is None:
                 log.debug("No V3.0 JSON found for %s — skipping class generation", name)
                 continue
@@ -736,6 +461,7 @@ def generate_classes(templates: list[dict]) -> int:
                     continue
 
                 count += 1
+                _record_class(generated_dir, safe_name, json_path)
                 log.info("Generated class for %s → %s", name, out_path.name)
 
             except Exception as exc:
@@ -835,7 +561,7 @@ def ingest_pdfs(
     collection = client.collections.get(_idta_collection())
 
     # Build lookup for semantic IDs
-    semantic_ids = {e["name"]: e.get("semanticId", "") for e in index_entries}
+    semantic_ids = {(e["name"], e["version"]): e.get("semanticId", "") for e in index_entries}
 
     total_chunks = 0
     total_pdfs = 0
@@ -844,7 +570,7 @@ def ingest_pdfs(
         name = tpl["name"]
         version = tpl["version"]
         template_dir = tpl["path"]
-        semantic_id = semantic_ids.get(name, "")
+        semantic_id = semantic_ids.get((name, version), "")
 
         pdfs = _find_pdfs(template_dir)
         if not pdfs:
@@ -912,6 +638,9 @@ def push_concept_descriptions(templates: list[dict]) -> None:
     are logged and do not abort the loop. Templates without CDs are skipped
     quietly.
     """
+    if not PUSH_CONCEPT_DESCRIPTIONS:
+        log.info("TEMPLATES_PUSH_CONCEPT_DESCRIPTIONS=false: ConceptDescriptions not pushed")
+        return
     pushed_total = 0
     failed_total = 0
     skipped_total = 0
@@ -926,11 +655,11 @@ def push_concept_descriptions(templates: list[dict]) -> None:
             if json_path_for_cd is not None:
                 json_path_for_cd = Path(json_path_for_cd)
             else:
-                json_path_for_cd = _find_json(template_dir)
+                json_path_for_cd = find_json(template_dir)
             if json_path_for_cd is None:
                 continue
             try:
-                data = json.loads(json_path_for_cd.read_text(encoding="utf-8"))
+                data = json.loads(json_path_for_cd.read_text(encoding="utf-8-sig"))
             except (json.JSONDecodeError, UnicodeDecodeError):
                 continue
 
@@ -1003,7 +732,7 @@ def sync_custom_templates(
 
     # 1. Extract metadata + element structures (custom processing to avoid
     #    overwriting index.json — the merged index is written at the end).
-    custom_index_entries = _process_json_templates_no_index(custom_templates)
+    custom_index_entries = process_json_templates(custom_templates, write_index=False)
 
     # 2. Generate typed Python classes
     generate_custom_classes(custom_templates)
@@ -1022,16 +751,14 @@ def sync_custom_templates(
     push_concept_descriptions(custom_templates)
 
     # 5. Write merged index (IDTA + custom)
-    # Merge by semanticId so custom entries overwrite stale duplicates from
-    # previous runs — no index growth on repeated starts.
-    seen: dict[str, dict] = {}
-    for e in idta_index_entries:
-        key = e.get("semanticId") or f"__nosid__{e.get('idShort', '')}"
-        seen[key] = e
-    for e in custom_index_entries:
-        key = e.get("semanticId") or f"__nosid__{e.get('idShort', '')}"
-        seen[key] = e  # custom overwrites stale entry from prior runs
-    merged = list(seen.values())
+    # A custom template replaces every earlier entry with its semanticId (all IDTA versions
+    # and family parts with that id, and its own entries from prior runs, so the index does
+    # not grow on repeated starts); IDTA versions that share a semanticId stay apart.
+    def key(e: dict) -> str:
+        return e.get("semanticId") or f"__nosid__{e.get('idShort', '')}"
+
+    custom_keys = {key(e) for e in custom_index_entries}
+    merged = [e for e in idta_index_entries if key(e) not in custom_keys] + custom_index_entries
     index_path = TEMPLATES_OUTPUT_DIR / "index.json"
     index_path.write_text(json.dumps(merged, indent=2, ensure_ascii=False), encoding="utf-8")
     log.info("Wrote merged index.json with %d templates (%d IDTA, %d custom, %d deduped)",
@@ -1087,6 +814,7 @@ def generate_custom_classes(templates: list[dict]) -> int:
                     continue
 
                 count += 1
+                _record_class(generated_dir, safe_name, Path(json_path))
                 log.info("Generated custom class for %s → %s", name, out_path.name)
 
             except Exception as exc:
@@ -1118,7 +846,10 @@ def main():
         if do_cleanup:
             clone_repo(clone_dir)
         repo_hash = get_repo_hash(clone_dir)
-        log.info("Repo HEAD: %s", repo_hash)
+        # The CD switch is not part of the hash: turning it on alone would drop and re-embed
+        # every PDF. The push runs with a full sync (#21 tracks a push of its own).
+        sync_hash = f"{repo_hash}+{SYNC_FORMAT}"
+        log.info("Repo HEAD: %s (sync hash %s)", repo_hash, sync_hash)
 
         # Custom templates directory (always scanned, independent of IDTA hash).
         custom_dir = Path("/data/user-templates")
@@ -1129,7 +860,7 @@ def main():
             idta_templates = []
             idta_index_entries = []
 
-            if is_up_to_date(client, repo_hash):
+            if is_up_to_date(client, sync_hash):
                 log.info(
                     "Collection %s already up-to-date (hash %s), skipping IDTA sync",
                     _idta_collection(), repo_hash,
@@ -1149,26 +880,32 @@ def main():
                             published_dir = alt
                             break
 
-                # 3. Discover IDTA templates
+                # 3. Discover every published version of the IDTA templates
                 idta_templates = discover_templates(published_dir)
                 if not idta_templates:
                     log.error("No templates discovered in %s", published_dir)
                 else:
-                    # 4. Extract IDTA JSON metadata and element structures
+                    # 4. Extract IDTA JSON metadata and element structures (every version)
                     idta_index_entries = process_json_templates(idta_templates)
 
+                    # 5-7 use the newest version of each template only: classes of several
+                    # versions would overwrite each other, older CDs would overwrite newer
+                    # ones with the same id, and the PDFs of every version would multiply
+                    # the embedding time.
+                    newest = newest_per_template(idta_templates)
+
                     # 5. Generate typed Python classes from V3.0 IDTA JSONs
-                    generate_classes(idta_templates)
+                    generate_classes(newest)
 
                     # 6. Ingest IDTA PDFs into Weaviate
                     setup_collection(client)
-                    ingest_pdfs(client, idta_templates, idta_index_entries)
+                    ingest_pdfs(client, newest, idta_index_entries)
 
-                    # 7. Push template-defined ConceptDescriptions to BaSyx
-                    push_concept_descriptions(idta_templates)
+                    # 7. Push template-defined ConceptDescriptions to BaSyx (switchable)
+                    push_concept_descriptions(newest)
 
                     # 8. Store sync hash on success
-                    store_sync_hash(client, repo_hash)
+                    store_sync_hash(client, sync_hash)
 
             # 9. Custom templates — ALWAYS run (independent of IDTA hash)
             sync_custom_templates(client, custom_dir, idta_index_entries)

@@ -16,7 +16,8 @@ user intent → template → semanticId → graph traversal.
    RETURN DISTINCT sc.id ORDER BY sc.id
    ```
 3. **Read `get_template(name)`** for field-level structure before
-   composing traversals.
+   composing traversals (`version` selects an older version, e.g. the one
+   whose semanticId the graph carries).
 
 ## When no template matches
 
@@ -35,9 +36,10 @@ rows, use the discovery query above to find what actually exists.
 
 ## Custom templates
 
-`get_templates_index()` returns only standardised templates. The graph
-may also carry custom templates with project-specific URIs. Discovery
-is the same — use the `RETURN DISTINCT sc.id` query above.
+`get_templates_index()` lists the published IDTA templates and the custom
+templates of this deployment. The graph may also carry other templates
+with project-specific URIs. Discovery is the same — use the
+`RETURN DISTINCT sc.id` query above.
 
 **Next:** `get_manual_page("cypher")` for traversal patterns;
 `get_manual_page("recipes")` for worked examples.

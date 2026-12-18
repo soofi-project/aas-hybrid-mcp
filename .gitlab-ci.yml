@@ -32,6 +32,29 @@ test-embedding:
   script:
     - docker build --target test embedding-service
 
+# Unit tests of the template sync, in the Dockerfile's `test` stage (main.py's dependencies
+# and the files of the runtime stage); like test-embedding.
+test-sync:
+  extends: .dind
+  stage: test
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  script:
+    - docker build --target test submodel-templates-sync
+
+# The collection names of sync, server and embedding service must agree (an empty search
+# otherwise); the test reads the other services' sources, so it runs on the checkout.
+test-sync-parity:
+  stage: test
+  image: python:3.11-slim
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  script:
+    - pip install --quiet pytest
+    - cd submodel-templates-sync && python -m pytest -q tests/test_collection_names.py
+
 build-image:
   extends: .build-image
   variables:

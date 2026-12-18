@@ -38,8 +38,9 @@ Before writing a submodel that should conform to a published IDTA
 template:
 
 1. Find the template name from `get_templates_index()`.
-2. Read `get_template(name)` — gives you the modelType, idShort,
-   semanticId, and full nesting structure.
+2. Read `get_template(name)` (newest version; pass `version` for another)
+   — gives you the modelType, idShort, semanticId, and full nesting
+   structure.
 3. Build your JSON from that skeleton. Set `semanticId` verbatim from
    the template; use the same idShorts.
 

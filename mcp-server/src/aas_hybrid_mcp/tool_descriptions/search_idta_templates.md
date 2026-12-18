@@ -7,8 +7,8 @@ When you already know the template name, prefer `get_templates_index()` —
 it returns the full catalogue with exact names and semanticIds, no guessing needed.
 
 COMPLEMENTS the deterministic tools:
-- `get_templates_index()` — all templates with name/version/semanticId
-- `get_template(name)` — one template's element structure
+- `get_templates_index()` — all templates with their versions and semanticIds
+- `get_template(name, version)` — one template version's element structure
 - This tool — fuzzy retrieval when you don't know the name
 
 Use the exact name from search results for `get_template(name)` —
