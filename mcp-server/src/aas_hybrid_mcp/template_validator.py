@@ -29,7 +29,7 @@ import copy
 from pathlib import Path
 from typing import Optional
 
-from basyx.aas.model import DictObjectStore, Submodel
+from basyx.aas.model import DictIdentifiableStore, Submodel
 
 log = logging.getLogger(__name__)
 
@@ -221,7 +221,7 @@ def validate_conformance(submodel_obj: Submodel) -> Optional[str]:
         from basyx.aas.adapter.json import read_aas_json_file, write_aas_json_file
 
         buf = io.StringIO()
-        write_aas_json_file(buf, DictObjectStore([copy.deepcopy(submodel_obj)]), stripped=False)
+        write_aas_json_file(buf, DictIdentifiableStore([copy.deepcopy(submodel_obj)]), stripped=False)
         fresh_store = read_aas_json_file(io.StringIO(buf.getvalue()), failsafe=False)
         fresh_submodel = next((o for o in fresh_store if isinstance(o, Submodel)), submodel_obj)
     except Exception as exc:
