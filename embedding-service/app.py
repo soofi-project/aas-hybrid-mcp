@@ -8,6 +8,7 @@ from flask import Flask, jsonify, request
 from config import ON_PROCESSING_ERROR
 from events import normalize
 from handlers import PermanentProcessingError, handle_create, handle_delete, handle_update
+from migrate import start_migration
 
 logging.basicConfig(
     level=logging.INFO,
@@ -21,6 +22,10 @@ app = Flask(__name__)
 # handlers themselves (docling, Weaviate delete-and-insert) must still run one
 # at a time, in the order the events arrive per worker.
 _ingest_lock = threading.Lock()
+
+
+# Holds the lock until the chunks are in the current collection (migrate.py).
+start_migration(_ingest_lock)
 
 
 @app.route("/events", methods=["POST"])

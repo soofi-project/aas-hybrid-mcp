@@ -26,7 +26,7 @@ RUN pip install --no-cache-dir . \
 # in the runtime stage and never contains pytest or the tests.
 FROM builder AS test
 RUN pip install --no-cache-dir pytest
-COPY app.py config.py events.py handlers.py pdf.py vectorstore.py ./
+COPY app.py config.py events.py handlers.py migrate.py pdf.py vectorstore.py ./
 COPY tests ./tests
 RUN python -m pytest -q -p no:cacheprovider tests
 
@@ -55,7 +55,7 @@ ENV PATH="/opt/venv/bin:$PATH"
 # and image updates.
 ENV DOCLING_ARTIFACTS_PATH=/home/appuser/.cache/docling/models
 
-COPY app.py config.py events.py handlers.py pdf.py vectorstore.py ./
+COPY app.py config.py events.py handlers.py migrate.py pdf.py vectorstore.py ./
 
 EXPOSE 8000
 

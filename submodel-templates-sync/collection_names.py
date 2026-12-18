@@ -23,7 +23,9 @@ def collection_name(base: str, embedding_model: str | None = None) -> str:
     The base name is upper-cased on the first letter (Weaviate auto-cases
     class names to camelCase) and the model slug is title-cased per
     hyphen/dot-separated part, so special characters never reach the class
-    name: ``text-embedding-3-small`` → ``TextEmbedding3Small``.
+    name: ``text-embedding-3-small`` → ``TextEmbedding3Small``. The "openai"
+    provider adds ``V2``: its vectors before the switch to plain-text requests
+    are not reused.
     """
     raw = embedding_model if embedding_model is not None else os.getenv("EMBEDDING_MODEL")
     if not raw or ":" not in raw:
@@ -38,4 +40,9 @@ def collection_name(base: str, embedding_model: str | None = None) -> str:
             f"(e.g. openai:text-embedding-3-small), got: {raw!r}"
         )
     parts = re.split(r"[-\.]", model)
-    return f"{base[0].upper()}{base[1:]}" + "".join(p.title() for p in parts)
+    slug = "".join(p.title() for p in parts)
+    # Vectors written by the "openai" provider before it sent text instead of
+    # tiktoken ids are wrong for every non-OpenAI model; "V2" keeps them out.
+    if raw.split(":", 1)[0] == "openai":
+        slug += "V2"
+    return f"{base[0].upper()}{base[1:]}" + slug

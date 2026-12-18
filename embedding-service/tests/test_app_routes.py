@@ -43,7 +43,11 @@ def service(monkeypatch):
     config = types.ModuleType("config")
     config.ON_PROCESSING_ERROR = "skip"
 
+    migrate = types.ModuleType("migrate")
+    migrate.start_migration = lambda lock: None
+
     monkeypatch.setitem(sys.modules, "handlers", handlers)
+    monkeypatch.setitem(sys.modules, "migrate", migrate)
     monkeypatch.setitem(sys.modules, "config", config)
     monkeypatch.delitem(sys.modules, "app", raising=False)
 
