@@ -35,6 +35,7 @@ from discovery import (
     extract_metadata,
     files_of_version,
     find_json,
+    find_json_v3_0,
     newest_per_template,
     safe_file_name,
 )
@@ -69,8 +70,13 @@ GENERATE_TEMPLATE_CLASSES = (
 CD_REPO_URL = os.environ.get("CD_REPO_URL", "http://aas-environment:8081")
 # Whether the template ConceptDescriptions are written into CD_REPO_URL. Explicit, no default:
 # a store that holds its own concept descriptions for the same ids would be overwritten by id.
-PUSH_CONCEPT_DESCRIPTIONS = {"true": True, "false": False}[
-    os.environ["TEMPLATES_PUSH_CONCEPT_DESCRIPTIONS"].strip().lower()]
+_push = os.environ.get("TEMPLATES_PUSH_CONCEPT_DESCRIPTIONS", "").strip().lower()
+if _push not in ("true", "false"):
+    raise RuntimeError(
+        "TEMPLATES_PUSH_CONCEPT_DESCRIPTIONS must be 'true' or 'false' (push the templates' "
+        f"ConceptDescriptions into CD_REPO_URL or not), got: {_push!r}"
+    )
+PUSH_CONCEPT_DESCRIPTIONS = _push == "true"
 # Part of the stored sync hash: a change of what the sync writes for the same IDTA commit
 # (discovery, file layout) must trigger a new sync of existing deployments.
 SYNC_FORMAT = "versions-1"
@@ -239,31 +245,6 @@ def discover_custom_templates(custom_dir: Path) -> list[dict]:
 # ---------------------------------------------------------------------------
 
 
-def _find_json_v3_0(template_dir: Path) -> Path | None:
-    """Find a V3.0 metamodel JSON suitable for the basyx-python-sdk code generator.
-
-    The SDK and aas-submodel-to-py only support AAS V3.0 namespace.
-    V3.1 files use a different XML namespace and cannot be parsed.
-    """
-    jsons = files_of_version(template_dir, "*.json")
-    if not jsons:
-        return None
-
-    # Prefer explicit V3.0 label — guaranteed to parse with basyx-python-sdk 2.x.
-    for j in jsons:
-        if "forAASMetamodelV3.0" in j.name or "MetamodelV3.0" in j.name:
-            return j
-    # Accept any non-V3.1 AAS metamodel JSON as a fallback.
-    for j in jsons:
-        if ("MetamodelV" in j.name or "Metamodel_V" in j.name) and "3.1" not in j.name:
-            return j
-    # Last resort: any JSON that is not explicitly tagged V3.1.
-    for j in jsons:
-        if "3.1" not in j.name:
-            return j
-    return None
-
-
 def process_json_templates(templates: list[dict], write_index: bool = True) -> list[dict]:
     """Extract metadata and element structure, write one structure file per version.
 
@@ -292,7 +273,12 @@ def process_json_templates(templates: list[dict], write_index: bool = True) -> l
 
         data = json.loads(json_path.read_text(encoding="utf-8-sig"))
         submodels = data.get("submodels", [])
-        template_data = {**entry, "elements": extract_element_structure(submodels[0]) if submodels else []}
+        try:
+            elements = extract_element_structure(submodels[0]) if submodels else []
+        except ValueError as e:
+            log.warning("No structure file for %s %s: %s", name, version, e)
+            continue
+        template_data = {**entry, "elements": elements}
         text = json.dumps(template_data, indent=2, ensure_ascii=False)
         (TEMPLATES_OUTPUT_DIR / safe_file_name(name, version)).write_text(text, encoding="utf-8")
         if (name, version) in newest:
@@ -432,7 +418,7 @@ def generate_classes(templates: list[dict]) -> int:
             name = tpl["name"]
             template_dir = tpl["path"]
 
-            json_path = _find_json_v3_0(template_dir)
+            json_path = find_json_v3_0(template_dir)
             if json_path is None:
                 log.debug("No V3.0 JSON found for %s — skipping class generation", name)
                 continue
@@ -655,7 +641,7 @@ def push_concept_descriptions(templates: list[dict]) -> None:
             if json_path_for_cd is None:
                 continue
             try:
-                data = json.loads(json_path_for_cd.read_text(encoding="utf-8"))
+                data = json.loads(json_path_for_cd.read_text(encoding="utf-8-sig"))
             except (json.JSONDecodeError, UnicodeDecodeError):
                 continue
 
@@ -747,9 +733,9 @@ def sync_custom_templates(
     push_concept_descriptions(custom_templates)
 
     # 5. Write merged index (IDTA + custom)
-    # A custom template replaces every earlier entry with its semanticId (IDTA versions and
-    # its own entries from prior runs, so the index does not grow on repeated starts); IDTA
-    # versions that share a semanticId stay apart.
+    # A custom template replaces every earlier entry with its semanticId (all IDTA versions
+    # and family parts with that id, and its own entries from prior runs, so the index does
+    # not grow on repeated starts); IDTA versions that share a semanticId stay apart.
     def key(e: dict) -> str:
         return e.get("semanticId") or f"__nosid__{e.get('idShort', '')}"
 
@@ -841,7 +827,8 @@ def main():
         if do_cleanup:
             clone_repo(clone_dir)
         repo_hash = get_repo_hash(clone_dir)
-        sync_hash = f"{repo_hash}+{SYNC_FORMAT}"
+        # The CD switch is part of the hash: turning it on must run the push.
+        sync_hash = f"{repo_hash}+{SYNC_FORMAT}+cd-{str(PUSH_CONCEPT_DESCRIPTIONS).lower()}"
         log.info("Repo HEAD: %s (sync hash %s)", repo_hash, sync_hash)
 
         # Custom templates directory (always scanned, independent of IDTA hash).

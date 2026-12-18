@@ -10,6 +10,7 @@ from discovery import (
     extract_element_structure,
     extract_metadata,
     find_json,
+    find_json_v3_0,
     newest_per_template,
     safe_file_name,
 )
@@ -104,3 +105,27 @@ def test_too_deep_is_an_error():
 def test_file_names_of_family_parts():
     assert safe_file_name("Family/Part 1", "1.0.0") == "Family_Part 1@1.0.0.json"
     assert safe_file_name("Plate") == "Plate.json"
+
+
+def test_without_example_values_is_no_example(tmp_path):
+    """Names without "template" (battery passport parts): the file without example values wins."""
+    for name in ("IDTA 02035-1_DBP-Part-1_Digital Nameplate.json",
+                 "IDTA 02035-1_DBP-Part-1_Digital Nameplate_without_examplevalues.json"):
+        (tmp_path / name).write_text("{}")
+    assert find_json(tmp_path).name.endswith("_without_examplevalues.json")
+
+
+def test_the_class_generator_gets_a_v3_0_template_not_an_example(tmp_path):
+    for name in ("IDTA_Example_X_forAASMetamodelV3.0.json", "IDTA_Template_X_forAASMetamodelV3.0.json",
+                 "IDTA_Template_X_forAASMetamodelV3.1.json"):
+        (tmp_path / name).write_text("{}")
+    assert find_json_v3_0(tmp_path).name == "IDTA_Template_X_forAASMetamodelV3.0.json"
+    (tmp_path / "IDTA_Template_X_forAASMetamodelV3.0.json").unlink()
+    (tmp_path / "IDTA_Example_X_forAASMetamodelV3.0.json").unlink()
+    assert find_json_v3_0(tmp_path) is None  # V3.1 only: no class
+
+
+def test_a_json_list_is_no_environment(tmp_path):
+    path = tmp_path / "x.json"
+    path.write_text("[]")
+    assert extract_metadata(path) is None

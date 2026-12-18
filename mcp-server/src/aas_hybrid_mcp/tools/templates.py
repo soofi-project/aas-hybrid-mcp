@@ -145,15 +145,24 @@ def register(mcp: FastMCP) -> None:
         """Element structure of one version of an IDTA submodel template."""
         index_path = TEMPLATES_DIR / "index.json"
         index = json.loads(index_path.read_text(encoding="utf-8")) if index_path.is_file() else []
+        if not index:
+            return json.dumps({"error": "Template index not available."})
         entry = _resolve(index, name, version)
         if entry is None:
+            versions = sorted((e.get("version", "") for e in index
+                               if e.get("name", "").lower() == name.strip().lower()), key=_version_key)
+            if versions:
+                return json.dumps({"error": f"Template '{name}' has no version {version}.",
+                                   "versions": versions})
             return json.dumps({
-                "error": f"Template '{name}'{f' version {version}' if version else ''} not found.",
+                "error": f"Template '{name}' not found.",
                 "available": sorted({e.get("name", "") for e in index}),
             })
         # Only names from the index reach the file system, never the caller's string.
-        for file_name in (_safe_file_name(entry["name"], entry["version"]),
-                          _safe_file_name(entry["name"])):  # layout of older syncs
+        candidates = [_safe_file_name(entry["name"], entry["version"])]
+        if entry is _resolve(index, entry["name"], None):
+            candidates.append(_safe_file_name(entry["name"]))  # layout of older syncs: newest only
+        for file_name in candidates:
             template_path = TEMPLATES_DIR / file_name
             if template_path.is_file():
                 return template_path.read_text(encoding="utf-8")

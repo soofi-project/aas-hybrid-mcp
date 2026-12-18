@@ -34,11 +34,12 @@ This page indexes the rest of the manual.
 
 ## Tools — call on demand
 
-- `get_templates_index()` — all published IDTA templates with name, version,
-  semanticId, description. Call when picking a template or before any
+- `get_templates_index()` — all published IDTA templates (name, description)
+  with their versions, grouped by semanticId, and the matching ids in the
+  graph (`graphSemanticIds`). Call when picking a template or before any
   non-trivial Cypher (per rule 1).
-- `get_template(name)` — element structure of one template (modelType,
-  idShort, semanticId, nesting). Call before traversing a submodel or
+- `get_template(name, version=None)` — element structure of one template
+  version, the newest by default (modelType, idShort, semanticId, nesting). Call before traversing a submodel or
   writing template-conformant JSON.
 - `lookup_semantic_id(id)` — resolve an IRDI/IRI to its IEC 61360
   ConceptDescription content (preferredName, definition, dataType, unit).

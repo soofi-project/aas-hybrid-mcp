@@ -67,21 +67,35 @@ def files_of_version(version_dir: Path, pattern: str) -> list[Path]:
                   if not any(part.isdigit() for part in p.relative_to(version_dir).parts[:-1]))
 
 
+def _rank(path: Path, newest_metamodel_first: bool = True) -> tuple:
+    """Sort key: a template file before an example, without example values before with, then
+    by metamodel label, then by name."""
+    name = path.name.lower()
+    flat = name.replace("_", "")
+    plain = name.replace("without_examplevalues", "")
+    labels = ("metamodelv3.1" not in flat, "metamodelv3.0" not in flat)
+    return (any(w in plain for w in EXAMPLE_WORDS) and "template" not in plain,
+            "without_examplevalues" not in name,
+            *(labels if newest_metamodel_first else labels[::-1]),
+            name)
+
+
 def find_json(version_dir: Path) -> Path | None:
     """The AAS JSON of a version: a template file before an example, without example values
     before with, metamodel V3.1 before V3.0, then by name."""
-    jsons = files_of_version(version_dir, "*.json")
+    return min(files_of_version(version_dir, "*.json"), key=_rank, default=None)
 
-    def rank(path: Path) -> tuple:
-        name = path.name.lower()
-        flat = name.replace("_", "")
-        return (any(w in name for w in EXAMPLE_WORDS) and "template" not in name,
-                "without_examplevalues" not in name,
-                "metamodelv3.1" not in flat,
-                "metamodelv3.0" not in flat,
-                name)
 
-    return min(jsons, key=rank, default=None)
+def is_v3_1(path: Path) -> bool:
+    flat = path.name.lower().replace("_", "")
+    return "metamodelv3.1" in flat or "3.1" in path.name
+
+
+def find_json_v3_0(version_dir: Path) -> Path | None:
+    """The AAS JSON for the class generator, which reads metamodel V3.0 only: the same ranking
+    as find_json among the files not labelled V3.1, V3.0 labels first."""
+    jsons = [p for p in files_of_version(version_dir, "*.json") if not is_v3_1(p)]
+    return min(jsons, key=lambda p: _rank(p, newest_metamodel_first=False), default=None)
 
 
 def discover_templates(published_dir: Path) -> list[dict]:
@@ -128,6 +142,9 @@ def extract_metadata(json_path: Path) -> dict | None:
         data = json.loads(json_path.read_text(encoding="utf-8-sig"))
     except (json.JSONDecodeError, UnicodeDecodeError) as e:
         log.warning("Failed to parse %s: %s", json_path, e)
+        return None
+    if not isinstance(data, dict):
+        log.warning("No AAS environment in %s", json_path)
         return None
     submodels = data.get("submodels") or data.get("assetAdministrationShells") or []
     if not submodels:

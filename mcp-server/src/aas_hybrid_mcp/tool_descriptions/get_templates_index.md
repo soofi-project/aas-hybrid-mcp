@@ -1,4 +1,4 @@
-**Call early in your plan (once per session)** — results are cached, don't plan repeated calls. Returns all published IDTA templates with name, version, semanticId, description. `graphSemanticIds` shows which IDs actually exist in the graph — use it to spot mismatches between your AASX files and the IDTA reference. Use `semanticId` verbatim for Cypher queries.
+**Call early in your plan (once per session)** — results are cached, don't plan repeated calls. Returns all published IDTA templates with name, description and their versions; each group of versions carries its `semanticId` and `graphSemanticIds`, the IDs that actually exist in the graph — use them to spot mismatches between your AASX files and the IDTA reference. Use the IDs verbatim for Cypher queries.
 
 Return the index of all published IDTA submodel templates, one item per
 template (name, idShort, description of the newest version) with its

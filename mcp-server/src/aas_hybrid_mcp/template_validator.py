@@ -52,6 +52,10 @@ REQUIRE_TEMPLATE_VALIDATOR = _require_val.lower() == "true"
 _registry_cache: dict[str, type] | None = None
 
 
+def _version_key(version: str) -> tuple[int, ...]:
+    return tuple(int(p) for p in re.findall(r"\d+", version or ""))
+
+
 def _safe_name(name: str) -> str:
     """Reproduce the filename-safe transform used by submodel-templates-sync."""
     return re.sub(r'[<>:"/\\|?*]', "_", name)
@@ -96,10 +100,26 @@ def _build_registry() -> dict[str, type]:
 
     index: list[dict] = json.loads(index_path.read_text(encoding="utf-8"))
 
+    # The index lists every published version, but generated/<name>.py is the class of the
+    # newest version only: register the newest entry of each template. A semanticId shared by
+    # several templates (a template and a family part reusing its id) goes to the stand-alone
+    # template, otherwise to the first in name order; ids that only older versions carry get no
+    # class (metamodel-only validation), as before.
+    newest: dict[str, dict] = {}
     for entry in index:
+        name = entry.get("name", "")
+        current = newest.get(name)
+        if current is None or _version_key(entry.get("version", "")) > _version_key(current.get("version", "")):
+            newest[name] = entry
+    ordered = sorted(newest.values(), key=lambda e: ("/" in e.get("name", ""), e.get("name", "")))
+
+    for entry in ordered:
         name = entry.get("name", "")
         semantic_id = entry.get("semanticId", "").strip()
         if not name or not semantic_id:
+            continue
+        if semantic_id in registry:
+            log.info("semanticId %s of %s already has a template class; not replaced", semantic_id, name)
             continue
 
         py_path = _GENERATED_DIR / f"{_safe_name(name)}.py"
