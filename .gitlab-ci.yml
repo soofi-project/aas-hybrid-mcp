@@ -32,6 +32,17 @@ test-embedding:
   script:
     - docker build --target test embedding-service
 
+# Unit tests of the template sync (discovery and file layout; no Weaviate, no network).
+test-sync:
+  stage: test
+  image: python:3.11-slim
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  script:
+    - pip install --quiet pytest
+    - cd submodel-templates-sync && python -m pytest -q tests
+
 build-image:
   extends: .build-image
   variables:
