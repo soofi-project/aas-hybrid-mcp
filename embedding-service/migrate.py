@@ -15,8 +15,9 @@ yet copied copies it first and then applies to the copy. Every copied
 submodel is recorded in ``EmbeddingMigration``; recorded submodels are never
 copied again, so an event's newer state (or its delete) is not overwritten by
 old chunks, and a restart resumes where it stopped. A
-submodel that fails repeatedly is recorded as failed and skipped (it returns
-with its next event). The old collection is kept for a rollback. Until the
+submodel that fails repeatedly is recorded as failed and skipped: it is
+re-ingested from BaSyx by its next submodel event (an element event restores
+only that element). The old collection is kept for a rollback. Until the
 copy is done, search sees only the submodels copied so far.
 """
 
@@ -92,9 +93,14 @@ class Migration:
             self.recorded.add(submodel_id)
 
     def _load(self, client) -> bool:
-        """Read the records of this target; True if the copy is finished."""
-        self.loaded = True
+        """Read the records of this target; True if the copy is finished.
+
+        The caller holds the ingest lock. ``loaded`` is set only after every
+        record was read: a half-read set would let an event copy a submodel
+        a second time and bring back chunks deleted since the first copy.
+        """
         done = False
+        recorded: set[str] = set()
         for obj in self._state(client).iterator():
             props = obj.properties
             if props.get("target") != self.target:
@@ -102,7 +108,9 @@ class Migration:
             if props.get("kind") == "done":
                 done = True
             elif props.get("submodel_id"):
-                self.recorded.add(props["submodel_id"])
+                recorded.add(props["submodel_id"])
+        self.recorded |= recorded
+        self.loaded = True
         return done
 
     def touch(self, submodel_id: str) -> None:
@@ -169,10 +177,11 @@ class Migration:
 
     def run_once(self) -> None:
         client = self.get_client()
-        if not client.collections.exists(self.source) or self._load(client):
-            self.active = False
-            return
-        self.ensure_collection(client, self.target)
+        with self.lock:  # the event path creates and reads the same collections
+            if not client.collections.exists(self.source) or self._load(client):
+                self.active = False
+                return
+            self.ensure_collection(client, self.target)
         submodels = sorted({
             o.properties.get("submodel_id") or ""
             for o in client.collections.get(self.source).iterator(return_properties=["submodel_id"])

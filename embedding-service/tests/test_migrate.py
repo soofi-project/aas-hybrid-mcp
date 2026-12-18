@@ -181,3 +181,23 @@ def test_retries_until_done(client):
 def test_only_the_openai_provider_migrates(monkeypatch):
     monkeypatch.setenv("EMBEDDING_MODEL", "ollama:some-embed-v2")
     assert migrate.start_migration(threading.Lock()) is None
+
+
+def test_a_failed_load_leaves_the_records_unloaded(client):
+    make(client).touch("urn:sm:1")
+    client.store[NEW].clear()  # deleted by an event in the earlier process
+    m = make(client)
+    real_get = client.collections.get
+
+    def broken(name):
+        if name == migrate.STATE_COLLECTION:
+            raise ConnectionError("weaviate down")
+        return real_get(name)
+
+    client.collections.get = broken
+    with pytest.raises(ConnectionError):
+        m.touch("urn:sm:1")
+    assert not m.loaded
+    client.collections.get = real_get
+    m.touch("urn:sm:1")
+    assert client.store[NEW] == []
