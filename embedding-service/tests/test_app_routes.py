@@ -44,7 +44,7 @@ def service(monkeypatch):
     config.ON_PROCESSING_ERROR = "skip"
 
     migrate = types.ModuleType("migrate")
-    migrate.start_migration = lambda lock: None
+    migrate.start_migration = lambda lock: None  # no pre-fix collection
 
     monkeypatch.setitem(sys.modules, "handlers", handlers)
     monkeypatch.setitem(sys.modules, "migrate", migrate)

@@ -24,8 +24,8 @@ app = Flask(__name__)
 _ingest_lock = threading.Lock()
 
 
-# Holds the lock until the chunks are in the current collection (migrate.py).
-start_migration(_ingest_lock)
+# Copies the chunks of the pre-fix collection in the background (migrate.py).
+_migration = start_migration(_ingest_lock)
 
 
 @app.route("/events", methods=["POST"])
@@ -57,6 +57,8 @@ def handle_aas_event():
 
     try:
         with _ingest_lock:
+            if _migration is not None:
+                _migration.touch(event.get("id", ""))
             handler(event)
         return jsonify({"status": "success"}), 200
     except PermanentProcessingError as exc:
