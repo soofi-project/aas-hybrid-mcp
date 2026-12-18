@@ -81,7 +81,16 @@ def _load_generated_module(py_path: Path) -> object | None:
         spec.loader.exec_module(module)
         return module
     except Exception as exc:
-        log.debug("Could not load generated module %s: %s", py_path.name, exc)
+        # A warning, not debug: without the class the template silently loses its
+        # conformance check (see validate_conformance for what happens instead).
+        log.warning(
+            "Could not load generated template class %s (%s: %s); its template has "
+            "no conformance check",
+            py_path.name,
+            type(exc).__name__,
+            exc,
+        )
+        sys.modules.pop(module_name, None)
         return None
 
 
@@ -139,7 +148,7 @@ def _build_registry() -> dict[str, type]:
 
         cls = _find_submodel_class(module)
         if cls is None:
-            log.debug("No Submodel subclass found in %s", py_path.name)
+            log.warning("No Submodel subclass found in generated template class %s", py_path.name)
             continue
 
         registry[semantic_id] = cls
