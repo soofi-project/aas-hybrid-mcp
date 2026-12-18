@@ -214,7 +214,7 @@ def discover_custom_templates(custom_dir: Path) -> list[dict]:
     results: list[dict] = []
     for json_path in sorted(custom_dir.glob("*.json")):
         try:
-            data = json.loads(json_path.read_text(encoding="utf-8"))
+            data = json.loads(json_path.read_text(encoding="utf-8-sig"))
         except (json.JSONDecodeError, UnicodeDecodeError):
             log.warning("Skipping unparseable file %s", json_path.name)
             continue
@@ -277,6 +277,10 @@ def process_json_templates(templates: list[dict], write_index: bool = True) -> l
             elements = extract_element_structure(submodels[0]) if submodels else []
         except ValueError as e:
             log.warning("No structure file for %s %s: %s", name, version, e)
+            # No stale file of an earlier sync in the persistent volume either.
+            (TEMPLATES_OUTPUT_DIR / safe_file_name(name, version)).unlink(missing_ok=True)
+            if (name, version) in newest:
+                (TEMPLATES_OUTPUT_DIR / safe_file_name(name)).unlink(missing_ok=True)
             continue
         template_data = {**entry, "elements": elements}
         text = json.dumps(template_data, indent=2, ensure_ascii=False)
@@ -374,6 +378,19 @@ def wait_for_weaviate() -> weaviate.WeaviateClient:
 SYNC_HASH_COLLECTION = "SyncMetadata"
 
 
+def _record_class(generated_dir: Path, file_stem: str, json_path: Path) -> None:
+    """Note in generated/manifest.json which semanticId a class file was generated for, so that
+    the server binds the class to that id only (the index may list other versions)."""
+    manifest_path = generated_dir / "manifest.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        manifest = {}
+    metadata = extract_metadata(json_path) or {}
+    manifest[file_stem] = metadata.get("semanticId", "")
+    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
 def generate_classes(templates: list[dict]) -> int:
     """Generate typed Python classes from IDTA submodel templates.
 
@@ -444,6 +461,7 @@ def generate_classes(templates: list[dict]) -> int:
                     continue
 
                 count += 1
+                _record_class(generated_dir, safe_name, json_path)
                 log.info("Generated class for %s → %s", name, out_path.name)
 
             except Exception as exc:
@@ -796,6 +814,7 @@ def generate_custom_classes(templates: list[dict]) -> int:
                     continue
 
                 count += 1
+                _record_class(generated_dir, safe_name, Path(json_path))
                 log.info("Generated custom class for %s → %s", name, out_path.name)
 
             except Exception as exc:
@@ -827,8 +846,9 @@ def main():
         if do_cleanup:
             clone_repo(clone_dir)
         repo_hash = get_repo_hash(clone_dir)
-        # The CD switch is part of the hash: turning it on must run the push.
-        sync_hash = f"{repo_hash}+{SYNC_FORMAT}+cd-{str(PUSH_CONCEPT_DESCRIPTIONS).lower()}"
+        # The CD switch is not part of the hash: turning it on alone would drop and re-embed
+        # every PDF. The push runs with a full sync (#21 tracks a push of its own).
+        sync_hash = f"{repo_hash}+{SYNC_FORMAT}"
         log.info("Repo HEAD: %s (sync hash %s)", repo_hash, sync_hash)
 
         # Custom templates directory (always scanned, independent of IDTA hash).

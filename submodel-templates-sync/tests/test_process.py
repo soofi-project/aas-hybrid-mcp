@@ -1,6 +1,7 @@
 """process_json_templates: files and index for every version (main.py, with its dependencies)."""
 
 import json
+import sys
 
 import pytest
 
@@ -14,12 +15,11 @@ def main(tmp_path, monkeypatch):
                        "CHUNK_OVERLAP": "200", "EMBEDDING_BATCH_SIZE": "10",
                        "TEMPLATES_PUSH_CONCEPT_DESCRIPTIONS": "false"}.items():
         monkeypatch.setenv(key, value)
-    import importlib
-    try:
-        import main as module
-    except ModuleNotFoundError as e:  # main.py's dependencies exist in the image's test stage
-        pytest.skip(f"main.py dependencies not installed: {e}")
-    return importlib.reload(module)
+    for dependency in ("weaviate", "httpx", "pymupdf4llm", "langchain_text_splitters"):
+        pytest.importorskip(dependency)  # main.py's dependencies exist in the image's test stage
+    monkeypatch.delitem(sys.modules, "main", raising=False)
+    import main as module
+    return module
 
 
 def test_every_version_gets_a_file_and_the_newest_the_plain_name(main, tmp_path):
@@ -38,7 +38,7 @@ def test_every_version_gets_a_file_and_the_newest_the_plain_name(main, tmp_path)
 
 
 def test_the_cd_switch_is_required(monkeypatch, main):
-    import importlib
     monkeypatch.setenv("TEMPLATES_PUSH_CONCEPT_DESCRIPTIONS", "yes")
+    monkeypatch.delitem(sys.modules, "main")
     with pytest.raises(RuntimeError, match="true' or 'false"):
-        importlib.reload(main)
+        import main  # noqa: F401

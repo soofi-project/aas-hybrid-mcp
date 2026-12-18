@@ -87,8 +87,8 @@ def find_json(version_dir: Path) -> Path | None:
 
 
 def is_v3_1(path: Path) -> bool:
-    flat = path.name.lower().replace("_", "")
-    return "metamodelv3.1" in flat or "3.1" in path.name
+    """Labelled as metamodel V3.1 ("forAASMetamodelV3.1", "Metamodel_V3_1", ...)."""
+    return re.search(r"metamodel[_ ]?v?3[._]1", path.name, re.IGNORECASE) is not None
 
 
 def find_json_v3_0(version_dir: Path) -> Path | None:

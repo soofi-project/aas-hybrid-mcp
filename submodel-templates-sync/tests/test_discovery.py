@@ -129,3 +129,11 @@ def test_a_json_list_is_no_environment(tmp_path):
     path = tmp_path / "x.json"
     path.write_text("[]")
     assert extract_metadata(path) is None
+
+
+def test_v3_1_label_only(tmp_path):
+    from discovery import is_v3_1
+    assert is_v3_1(Path("IDTA_X_forAASMetamodelV3.1.json"))
+    assert is_v3_1(Path("IDTA_X_Metamodel_V3_1.json"))
+    assert not is_v3_1(Path("IDTA_X_V1.3.1.json"))
+    assert not is_v3_1(Path("IDTA_X_forAASMetamodelV3.0.json"))

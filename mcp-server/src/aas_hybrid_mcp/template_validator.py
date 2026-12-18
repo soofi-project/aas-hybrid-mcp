@@ -99,6 +99,11 @@ def _build_registry() -> dict[str, type]:
         return registry
 
     index: list[dict] = json.loads(index_path.read_text(encoding="utf-8"))
+    # Which semanticId each class file was generated for (written by newer syncs).
+    manifest_path = _GENERATED_DIR / "manifest.json"
+    manifest: dict | None = (
+        json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else None
+    )
 
     # The index lists every published version, but generated/<name>.py is the class of the
     # newest version only: register the newest entry of each template. A semanticId shared by
@@ -121,6 +126,8 @@ def _build_registry() -> dict[str, type]:
         if semantic_id in registry:
             log.info("semanticId %s of %s already has a template class; not replaced", semantic_id, name)
             continue
+        if manifest is not None and manifest.get(_safe_name(name)) != semantic_id:
+            continue  # the class was generated for another version of this template
 
         py_path = _GENERATED_DIR / f"{_safe_name(name)}.py"
         if not py_path.exists():
