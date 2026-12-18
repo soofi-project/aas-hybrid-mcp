@@ -8,7 +8,6 @@ Init container that runs once on stack start:
    markdown, chunk, embed, insert into Weaviate, push the ConceptDescriptions (switchable)
 """
 
-import ast
 import base64
 import json
 import logging
@@ -399,8 +398,10 @@ def _syntax_error(content: str) -> str | None:
     unescaped line break in a template description). The server cannot import
     such a module, so the template would silently lose its conformance check.
     """
+    # compile, not ast.parse: duplicate arguments and similar errors only show up
+    # at compile time.
     try:
-        ast.parse(content)
+        compile(content, "<generated>", "exec")
     except SyntaxError as exc:
         return f"line {exc.lineno}: {exc.msg}"
     return None

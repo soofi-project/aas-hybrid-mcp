@@ -7,8 +7,6 @@ import types
 
 import pytest
 
-from test_process import main  # noqa: F401  (fixture)
-
 
 def _fake_codegen(monkeypatch, content):
     class FakeCodegen:
@@ -27,9 +25,17 @@ def _template(tmp_path):
     return [{"name": "Plate", "path": tmp_path, "json_path": json_path}]
 
 
+BROKEN = {
+    "unbalanced bracket": "class Plate:\n    x = isinstance(i, Tuple[str)\n",
+    "duplicate argument": "class Plate:\n    def __init__(self, a, a):\n        pass\n",
+}
+
+
 @pytest.mark.parametrize("custom", [False, True])
-def test_a_module_that_does_not_parse_is_dropped(main, tmp_path, monkeypatch, caplog, custom):
-    _fake_codegen(monkeypatch, "class Plate:\n    x = isinstance(i, Tuple[str)\n")
+@pytest.mark.parametrize("content", BROKEN.values(), ids=BROKEN.keys())
+def test_a_module_that_does_not_parse_is_dropped(main, tmp_path, monkeypatch, caplog, custom,
+                                                  content):
+    _fake_codegen(monkeypatch, content)
     monkeypatch.setattr(main, "find_json_v3_0", lambda path: path / "plate.json")
     generate = main.generate_custom_classes if custom else main.generate_classes
     with caplog.at_level(logging.WARNING):
