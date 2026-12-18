@@ -391,6 +391,22 @@ def _record_class(generated_dir: Path, file_stem: str, json_path: Path) -> None:
     manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+def _syntax_error(content: str) -> str | None:
+    """Return a short description if ``content`` is not valid Python, else None.
+
+    aas-submodel-to-py can write modules that do not parse (for example an
+    unescaped line break in a template description). The server cannot import
+    such a module, so the template would silently lose its conformance check.
+    """
+    # compile, not ast.parse: duplicate arguments and similar errors only show up
+    # at compile time.
+    try:
+        compile(content, "<generated>", "exec")
+    except SyntaxError as exc:
+        return f"line {exc.lineno}: {exc.msg}"
+    return None
+
+
 def generate_classes(templates: list[dict]) -> int:
     """Generate typed Python classes from IDTA submodel templates.
 
@@ -456,6 +472,17 @@ def generate_classes(templates: list[dict]) -> int:
                         "AASd-120 violations throughout; falling back to "
                         "metamodel-only validation for this template.",
                         name,
+                    )
+                    out_path.unlink(missing_ok=True)
+                    continue
+
+                error = _syntax_error(content)
+                if error is not None:
+                    log.warning(
+                        "Generated class for %s is not valid Python (%s) — dropped; "
+                        "falling back to metamodel-only validation for this template.",
+                        name,
+                        error,
                     )
                     out_path.unlink(missing_ok=True)
                     continue
@@ -809,6 +836,17 @@ def generate_custom_classes(templates: list[dict]) -> int:
                         "AASd-120 violations; falling back to metamodel-only "
                         "validation for this template.",
                         name,
+                    )
+                    out_path.unlink(missing_ok=True)
+                    continue
+
+                error = _syntax_error(content)
+                if error is not None:
+                    log.warning(
+                        "Generated custom class for %s is not valid Python (%s) — dropped; "
+                        "falling back to metamodel-only validation for this template.",
+                        name,
+                        error,
                     )
                     out_path.unlink(missing_ok=True)
                     continue
